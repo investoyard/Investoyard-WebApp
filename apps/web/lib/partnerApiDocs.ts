@@ -216,7 +216,7 @@ export const ENDPOINTS: ApiEndpoint[] = [
             allotment: { result: 'allotted', reason: null, allottedLots: 1, allottedShares: 110, allottedAmount: 14960, refundAmount: 14960, recordedAt: '2026-11-24T12:08:25.955Z', registrarFileReceived: true },
             history: [{ event: 'bid.accepted', status: 'submitted', at: '2026-11-21T08:08:57.000Z' }, { event: 'bid.sent', status: 'mandate_pending', at: '2026-11-21T08:09:02.000Z' }, { event: 'bid.funds_blocked', status: 'upi_blocked', at: '2026-11-21T08:09:31.000Z' }, { event: 'bid.allotment', status: 'allotted', at: '2026-11-24T12:08:25.955Z' }],
             instructions: [{ action: 'new', consentRef: 'CONSENT-88412', terms: { ipoSymbol: 'ARDEE', category: 'retail', lots: 2, qty: 220, atCutoff: true, price: null, amount: 29920 }, at: '2026-11-21T08:08:57.000Z' }],
-            exchangeRequests: [{ action: 'new', state: 'sent', qty: 220, price: null, atCutoff: true, exchangeReference: '2026112100000122', errorCode: null, reason: null, attempts: 1, queuedAt: '2026-11-21T08:08:57.000Z', sentAt: '2026-11-21T08:09:02.000Z' }],
+            exchangeRequests: [{ action: 'new', state: 'posted', qty: 220, price: null, atCutoff: true, exchangeReference: '2026112100000122', errorCode: null, reason: null, attempts: 1, queuedAt: '2026-11-21T08:08:57.000Z', sentAt: '2026-11-21T08:09:02.000Z' }],
             webhooks: [{ event: 'bid.funds_blocked', state: 'delivered', attempts: 1, lastHttpStatus: 200, lastError: null, deliveredAt: '2026-11-21T08:09:32.000Z', createdAt: '2026-11-21T08:09:31.000Z' }],
           }],
           notIncluded: [],
@@ -245,7 +245,7 @@ export const ENDPOINTS: ApiEndpoint[] = [
       { name: 'applications[].allotment', type: 'object', description: 'result: allotted · not_allotted · rejected (with the registrar’s reason) · pending. Null for a bid that was rejected, failed or cancelled.' },
       { name: 'applications[].history[]', type: 'array', description: 'Bids: every status change, oldest first, named as the matching webhook event.' },
       { name: 'applications[].instructions[]', type: 'array', description: 'Bids: every instruction you sent (new, modify, cancel, upi) with your consentRef.' },
-      { name: 'applications[].exchangeRequests[]', type: 'array', description: 'Bids: every request we sent to the exchange, with its state (pending · sent · failed), the exchange’s reference and any error.' },
+      { name: 'applications[].exchangeRequests[]', type: 'array', description: 'Bids: every request we sent to the exchange, with its state (pending · posted · failed), the exchange’s reference and any error.' },
       { name: 'applications[].webhooks[]', type: 'array', description: 'Bids: the webhooks we sent you for it and whether each was delivered.' },
       { name: 'truncated', type: 'boolean', description: 'More than 100 applications matched; the oldest 100 are returned.' },
       { name: 'notIncluded', type: 'array', description: 'What this key could not see, and why.' },
@@ -439,16 +439,37 @@ export const ENDPOINTS: ApiEndpoint[] = [
   },
   {
     id: 'bid-modify', group: 'bids', title: 'Change a bid', method: 'POST', path: '/partner/v1/bids/modify', scope: 'bids:write',
-    summary: 'Change the lots and price of a bid. An HNI bid already at the exchange may only be raised, never lowered.',
+    summary: 'Change a placed bid in one call: the lots, price or cut-off, the UPI ID, the demat account, the PAN or the name — any of them, together or alone.',
+    details: [
+      'Send only what changes; everything else stays as it is. At least one change is required.',
+      'Every change is checked before anything is saved, and the call changes all of it or none of it. When the bid is already at the exchange, one modify carrying everything is sent.',
+      'Lots and price follow the same rules as placing. An HNI bid already at the exchange may only be raised, never lowered.',
+      'A new UPI ID is refused once the money is blocked: the block sits behind the old UPI ID and cannot move.',
+      'A new PAN must not already have a bid on this IPO in the same quota (409). A new PAN or demat is checked by the depository again, so a bid it had verified goes back to “funds blocked” until it is verified again.',
+      'The demat account changes as a whole: send clientId, and for NSDL also dpId. The depository stays as it was unless you send it.',
+      'The UPI ID must still belong to the applicant whose PAN the bid carries. We cannot check that; it is your responsibility.',
+      'A bid that is cancelled, rejected, failed, allotted, not allotted or refunded can no longer be changed.',
+    ],
     bodyFields: [
       ...REF_PARAMS,
-      { name: 'lots', type: 'integer', required: true, description: 'The new number of lots.' },
+      { name: 'lots', type: 'integer', description: 'The new number of lots.' },
       { name: 'atCutoff · price', type: 'boolean · number', description: 'Cut-off, or a new price inside the band.' },
+      { name: 'upiId', type: 'string', description: 'The new UPI ID.' },
+      { name: 'pan', type: 'string', description: 'The new PAN.' },
+      { name: 'fullName', type: 'string', description: 'The new applicant name.' },
+      { name: 'depository · dpId · clientId', type: 'string', description: 'The new demat account. NSDL: dpId “IN” + 6 digits and an 8-digit clientId. CDSL: the 16-digit clientId.' },
     ],
-    body: { orderId: 'ORD-2026-000123', consentRef: 'CONSENT-88413', lots: 2, atCutoff: true },
+    body: { orderId: 'ORD-2026-000123', consentRef: 'CONSENT-88413', lots: 2, atCutoff: true, upiId: 'nikita.shah@okhdfcbank' },
     responses: [
-      { status: 201, when: 'The change was accepted.', body: { ref: '5b38c1f0-…', orderId: 'ORD-2026-000123', category: 'retail', applicantType: 'individual', lots: 2, qty: 24, atCutoff: true, price: null, amount: 26856, operationId: '1136b892-…' } },
+      { status: 201, when: 'The change was accepted.', body: { ref: '5b38c1f0-…', orderId: 'ORD-2026-000123', changed: ['terms', 'upiId'], category: 'retail', applicantType: 'individual', lots: 2, qty: 24, atCutoff: true, price: null, amount: 26856, restatedAtExchange: true, statusReset: null, operationId: '1136b892-…' } },
+      { status: 400, when: 'Nothing to change, a field in the wrong format, a change the rules do not allow, or a finished bid. Every problem is listed and nothing is changed.', body: { statusCode: 400, error: 'Bad Request', message: 'The bid was not changed.', problems: ['The funds are already blocked against the current UPI ID, and a block cannot be moved to another ID.'] } },
       { status: 404, when: 'No bid of yours with that ref or orderId.', body: err(404, 'Not Found', 'No live bid with that orderId for your account.') },
+      { status: 409, when: 'The new PAN already has a bid on this IPO in the same quota.', body: err(409, 'Conflict', 'This PAN already has a retail/HNI application for this IPO — one public application per PAN (a shareholder/employee quota bid, where offered, is separate).') },
+    ],
+    responseFields: [
+      { name: 'changed', type: 'array', description: 'What was changed: terms · upiId · pan · fullName · demat.' },
+      { name: 'restatedAtExchange', type: 'boolean', description: 'True when the bid was already at the exchange and a modify was queued to it. False when it had not been sent yet — the change simply goes with it.' },
+      { name: 'statusReset', type: 'string | null', description: 'Set when a new PAN or demat sent a verified bid back a step, to the status it is now in.' },
     ],
     tryNote: 'Try it runs in test mode, so it can only change test bids.',
   },
@@ -465,7 +486,7 @@ export const ENDPOINTS: ApiEndpoint[] = [
   },
   {
     id: 'bid-upi', group: 'bids', title: 'Change the UPI ID', method: 'POST', path: '/partner/v1/bids/upi', scope: 'bids:write',
-    summary: 'Send the mandate to a different UPI ID. Refused once the money is blocked, because the block sits behind the old UPI ID.',
+    summary: 'Send the mandate to a different UPI ID. Refused once the money is blocked, because the block sits behind the old UPI ID. Change a bid does the same and more in one call; this endpoint stays for integrations already using it.',
     bodyFields: [...REF_PARAMS, { name: 'upiId', type: 'string', required: true, description: 'The new UPI ID.' }],
     body: { orderId: 'ORD-2026-000123', consentRef: 'CONSENT-88415', upiId: 'rakesh.kumar@okicici' },
     responses: [
@@ -546,7 +567,7 @@ export const ERRORS: { status: number; title: string; meaning: string }[] = [
   { status: 500, title: 'Server error', meaning: 'Something failed on our side. The call is logged — retry, and send us the time and keyId if it continues.' },
 ];
 
-export const WEBHOOK_EVENTS = ['bid.accepted', 'bid.sent', 'bid.funds_blocked', 'bid.demat_verified', 'bid.rejected', 'bid.instruction_refused', 'bid.cancelled', 'bid.allotment', 'bid.refund', 'bid.status'];
+export const WEBHOOK_EVENTS = ['bid.accepted', 'bid.sent', 'bid.funds_blocked', 'bid.demat_verified', 'bid.rejected', 'bid.instruction_refused', 'bid.changed', 'bid.cancelled', 'bid.allotment', 'bid.refund', 'bid.status'];
 
 export const WEBHOOK_SAMPLE = {
   id: '7c1d9e2a-…', event: 'bid.funds_blocked', occurredAt: '2026-11-23T10:38:27.162Z', mode: 'live',

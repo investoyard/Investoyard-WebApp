@@ -1,4 +1,4 @@
-import { bidWebhookEvent, checkPartnerBid, panBucketOf, type PartnerBidInput, type PartnerBidIpo } from './partnerBid';
+import { bidWebhookEvent, checkPartnerApplicantChange, checkPartnerBid, mayChangePartnerBid, panBucketOf, type PartnerBidInput, type PartnerBidIpo } from './partnerBid';
 
 /* An illustrative mainboard issue (NOT a stored record): lot 13, band ₹1,053–1,110, shareholder quota.
    One lot at the cap is ₹14,430, so retail tops out at 13 lots (₹1,87,590)
@@ -113,5 +113,58 @@ describe('bidWebhookEvent', () => {
 
   it('reports a refused modify or cancel as refused, whatever the status', () => {
     expect(bidWebhookEvent('upi_blocked', { action: 'cancel', refused: true })).toBe('bid.instruction_refused');
+  });
+});
+
+describe('changing a placed bid', () => {
+  it('a finished bid cannot be changed; a live one can', () => {
+    for (const s of ['cancelled', 'rejected', 'failed', 'allotted', 'not_allotted', 'released']) {
+      expect(mayChangePartnerBid(s).ok).toBe(false);
+    }
+    for (const s of ['submitted', 'mandate_pending', 'upi_blocked', 'dp_verified', 'dp_failed']) {
+      expect(mayChangePartnerBid(s).ok).toBe(true);
+    }
+    expect(mayChangePartnerBid('not_allotted').reason).toBe('This bid is not allotted, so it can no longer be changed.');
+  });
+
+  it('normalises each field it is sent and lists what changed', () => {
+    const r = checkPartnerApplicantChange({ fullName: '  Rakesh   Kumar ', pan: 'fghij5678k', upiId: 'new@okaxis' }, { depository: 'NSDL' });
+    expect(r).toEqual({ ok: true, patch: { fullName: 'Rakesh Kumar', pan: 'FGHIJ5678K', upiId: 'new@okaxis' }, changed: ['fullName', 'pan', 'upiId'] });
+  });
+
+  it('blank fields are not changes', () => {
+    expect(checkPartnerApplicantChange({ pan: '', upiId: '  ', dpId: null }, { depository: 'NSDL' })).toEqual({ ok: true, patch: {}, changed: [] });
+  });
+
+  it('a demat change keeps the current depository unless one is sent', () => {
+    const nsdl = checkPartnerApplicantChange({ dpId: 'in300999', clientId: '87654321' }, { depository: 'NSDL' });
+    expect(nsdl.ok && nsdl.patch.demat).toEqual({ depository: 'NSDL', dpId: 'IN300999', clientId: '87654321' });
+    const toCdsl = checkPartnerApplicantChange({ depository: 'cdsl', clientId: '1208160012345678' }, { depository: 'NSDL' });
+    expect(toCdsl.ok && toCdsl.patch.demat).toEqual({ depository: 'CDSL', dpId: '', clientId: '1208160012345678' });
+  });
+
+  it('refuses a half demat and a malformed field, reporting each', () => {
+    const r = checkPartnerApplicantChange({ dpId: 'IN300999', pan: 'ABC', upiId: 'nohandle' }, { depository: 'NSDL' });
+    expect(r.ok).toBe(false);
+    expect(!r.ok && r.problems).toEqual([
+      'pan must be a valid PAN (five letters, four digits, one letter).',
+      'To change the demat account send clientId (and depository and dpId for NSDL) together.',
+      'upiId must look like name@handle.',
+    ]);
+  });
+
+  it('holds a new demat to the depository format', () => {
+    const r = checkPartnerApplicantChange({ depository: 'CDSL', clientId: '12345678' }, { depository: 'NSDL' });
+    expect(!r.ok && r.problems).toEqual(['clientId must be the sixteen-digit demat number for a CDSL demat.']);
+    const bad = checkPartnerApplicantChange({ depository: 'XYZ', clientId: '12345678' }, {});
+    expect(!bad.ok && bad.problems).toEqual(['depository must be NSDL or CDSL.']);
+  });
+});
+
+describe('a change the partner made', () => {
+  it('is bid.changed, whatever status the bid is in', () => {
+    for (const s of ['submitted', 'mandate_pending', 'upi_blocked']) {
+      expect(bidWebhookEvent(s, { changed: ['upiId'], by: 'partner' })).toBe('bid.changed');
+    }
   });
 });

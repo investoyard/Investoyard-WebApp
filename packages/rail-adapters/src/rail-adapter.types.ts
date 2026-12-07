@@ -44,6 +44,13 @@ export interface BidSubmission {
   activity: 'new' | 'modify' | 'cancel';
   /** required for modify/cancel */
   bidReferenceNumber?: string;
+  /**
+   * NSE: the `timestamp` from the exchange's LAST response for this
+   * application, sent back on every modify or cancel (WEB API v1.20.5,
+   * /transactions/add: "In case of application modification timestamp
+   * received in the last response for the application"). Not used by BSE.
+   */
+  timestamp?: string;
 
   // IPO
   symbol: string;
@@ -80,6 +87,8 @@ export interface BidResult {
   ok: boolean;
   applicationNumber?: string;
   bidIds?: string[];             // exchange-generated bid ids
+  /** NSE: the application's timestamp in this response — store it and send it back on the next modify or cancel */
+  timestamp?: string;
   errorCode?: string;
   message?: string;
   raw?: unknown;

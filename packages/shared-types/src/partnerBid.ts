@@ -205,6 +205,7 @@ export const PARTNER_WEBHOOK_EVENTS = [
   'bid.demat_verified',    // the depository confirmed the demat and PAN
   'bid.rejected',          // the exchange, the depository or the investor refused it
   'bid.instruction_refused', // a modify or cancel was refused; the bid stands as it was
+  'bid.changed',           // the partner changed lots, price, UPI, demat, PAN or name
   'bid.cancelled',
   'bid.allotment',         // allotted or not allotted
   'bid.refund',            // money released
@@ -221,6 +222,9 @@ export type PartnerWebhookEvent = (typeof PARTNER_WEBHOOK_EVENTS)[number];
 export function bidWebhookEvent(status: string, detail?: Record<string, unknown> | null): PartnerWebhookEvent {
   const d = detail ?? {};
   if (d.refused === true) return 'bid.instruction_refused';
+  // A change the partner made is not the bid moving on: without this a change to a
+  // bid waiting on its mandate would read as a second bid.sent.
+  if (Array.isArray(d.changed)) return 'bid.changed';
   // A modify, cancel or UPI restatement that reached the exchange is not the
   // bid being sent again — it carries the bid's current status, which would
   // otherwise read as a second `bid.sent`.
@@ -240,4 +244,104 @@ export function bidWebhookEvent(status: string, detail?: Record<string, unknown>
     case 'released': return 'bid.refund';
     default: return 'bid.status';
   }
+}
+
+/* ── Changing a placed bid (2026-12-07) ────────────────────────────────── */
+
+/**
+ * Statuses in which a bid is finished: nothing about it can be changed any
+ * more, whatever the change. The exchange still has the last word on the rest
+ * (which fields it accepts during bidding and which only in its T+1 window).
+ */
+export const PARTNER_BID_FINAL_STATUSES = ['draft', 'cancelled', 'withdrawn', 'rejected', 'failed', 'allotted', 'not_allotted', 'released'] as const;
+
+/** May this bid still be changed at all? */
+export function mayChangePartnerBid(status: string | null | undefined): { ok: boolean; reason?: string } {
+  const s = str(status).toLowerCase();
+  if ((PARTNER_BID_FINAL_STATUSES as readonly string[]).includes(s)) {
+    return { ok: false, reason: `This bid is ${s.replace(/_/g, ' ')}, so it can no longer be changed.` };
+  }
+  return { ok: true };
+}
+
+/** The client details a modify may change. Only the fields sent are changed. */
+export interface PartnerApplicantChange {
+  fullName?: string | null;
+  pan?: string | null;
+  depository?: string | null;
+  dpId?: string | null;
+  clientId?: string | null;
+  upiId?: string | null;
+}
+
+/** What a valid change comes to: each field normalised, and the list of what changed. */
+export interface PartnerApplicantPatch {
+  fullName?: string;
+  pan?: string;
+  /** depository, dpId and clientId move together */
+  demat?: { depository: 'NSDL' | 'CDSL'; dpId: string; clientId: string };
+  upiId?: string;
+}
+
+export type PartnerApplicantChangeCheck =
+  | { ok: true; patch: PartnerApplicantPatch; changed: ('fullName' | 'pan' | 'demat' | 'upiId')[] }
+  | { ok: false; problems: string[] };
+
+/**
+ * Check the client details a modify sends. The same formats as a new bid —
+ * a changed PAN or demat is held to exactly what placing would have required.
+ *
+ * THE DEMAT MOVES AS ONE. A DP ID without its client ID, or a client ID read
+ * against a depository it was not written for, makes a demat nobody holds, so
+ * any demat field means clientId is required, and the depository stays as it
+ * was unless it is sent.
+ */
+export function checkPartnerApplicantChange(
+  c: PartnerApplicantChange,
+  current: { depository?: string | null },
+): PartnerApplicantChangeCheck {
+  const p: string[] = [];
+  const patch: PartnerApplicantPatch = {};
+  const changed: ('fullName' | 'pan' | 'demat' | 'upiId')[] = [];
+  const has = (v: unknown) => str(v) !== '';
+
+  if (has(c.fullName)) {
+    const name = str(c.fullName).replace(/\s+/g, ' ');
+    if (name.length > 100) p.push('fullName may be at most 100 characters.');
+    else { patch.fullName = name; changed.push('fullName'); }
+  }
+
+  if (has(c.pan)) {
+    const pan = str(c.pan).toUpperCase();
+    if (!PAN_PATTERN.test(pan)) p.push('pan must be a valid PAN (five letters, four digits, one letter).');
+    else { patch.pan = pan; changed.push('pan'); }
+  }
+
+  if (has(c.depository) || has(c.dpId) || has(c.clientId)) {
+    const dep = (has(c.depository) ? str(c.depository) : str(current.depository)).toUpperCase();
+    const dpId = str(c.dpId).toUpperCase();
+    const clientId = str(c.clientId);
+    if (!has(c.clientId)) {
+      p.push('To change the demat account send clientId (and depository and dpId for NSDL) together.');
+    } else if (dep === 'NSDL') {
+      const before = p.length;
+      if (!/^IN[0-9]{6}$/.test(dpId)) p.push('dpId must be IN followed by six digits for an NSDL demat.');
+      if (!/^[0-9]{8}$/.test(clientId)) p.push('clientId must be eight digits for an NSDL demat.');
+      if (p.length === before) { patch.demat = { depository: 'NSDL', dpId, clientId }; changed.push('demat'); }
+    } else if (dep === 'CDSL') {
+      // A CDSL demat has NO DP ID — its 16 digits are the whole identifier.
+      if (!/^[0-9]{16}$/.test(clientId)) p.push('clientId must be the sixteen-digit demat number for a CDSL demat.');
+      else { patch.demat = { depository: 'CDSL', dpId, clientId }; changed.push('demat'); }
+    } else {
+      p.push('depository must be NSDL or CDSL.');
+    }
+  }
+
+  if (has(c.upiId)) {
+    const upi = str(c.upiId);
+    if (!UPI_PATTERN.test(upi)) p.push('upiId must look like name@handle.');
+    else { patch.upiId = upi; changed.push('upiId'); }
+  }
+
+  return p.length ? { ok: false, problems: p } : { ok: true, patch, changed };
 }

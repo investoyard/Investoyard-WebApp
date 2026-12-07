@@ -108,6 +108,39 @@ describe('NseEipoAdapter.submitBid payload', () => {
   });
 });
 
+describe('NseEipoAdapter — the timestamp a change must send back', () => {
+  const placed = { ...baseBid, applicationNumber: 'APP9', bidReferenceNumber: '2015120100000382' };
+
+  it('reads the application timestamp from a response', async () => {
+    mockedHttp.mockResolvedValue({ status: 'success', applicationNumber: 'APP9', timestamp: '01-12-2015 14:55:32', bids: [] });
+    const res = await new NseEipoAdapter().submitBid(baseBid, session, cred);
+    expect(res.timestamp).toBe('01-12-2015 14:55:32');
+  });
+
+  it('sends no timestamp on a new application', async () => {
+    mockedHttp.mockResolvedValue({ status: 'success' });
+    await new NseEipoAdapter().submitBid({ ...baseBid, timestamp: '01-12-2015 14:55:32' }, session, cred);
+    expect((mockedHttp.mock.calls[0][1].body as any).timestamp).toBeUndefined();
+  });
+
+  it('sends the stored timestamp, with the new PAN, demat and UPI, on a modify', async () => {
+    mockedHttp.mockResolvedValue({ status: 'success' });
+    await new NseEipoAdapter().modifyBid(
+      { ...placed, timestamp: '01-12-2015 14:55:32', pan: 'FGHIJ5678K', depository: 'CDSL', dpId: '', clientBenId: '1208160012345678', upi: 'new@okaxis' },
+      session, cred,
+    );
+    const body: any = mockedHttp.mock.calls[0][1].body;
+    expect(body).toMatchObject({ timestamp: '01-12-2015 14:55:32', pan: 'FGHIJ5678K', depository: 'CDSL', clientBenId: '1208160012345678', upi: 'new@okaxis' });
+    expect(body.bids[0]).toMatchObject({ activityType: 'modify', bidReferenceNumber: '2015120100000382' });
+  });
+
+  it('refuses a modify or cancel with no stored timestamp, before any call', async () => {
+    await expect(new NseEipoAdapter().modifyBid(placed, session, cred)).rejects.toThrow(/timestamp/);
+    await expect(new NseEipoAdapter().cancelBid(placed, session, cred)).rejects.toThrow(/timestamp/);
+    expect(mockedHttp).not.toHaveBeenCalled();
+  });
+});
+
 describe('NseEipoAdapter.submitBidsBulk', () => {
   it('rejects more than 100 records', async () => {
     const many = Array.from({ length: 101 }, (_, i) => ({ ...baseBid, clientRef: `a${i}` }));

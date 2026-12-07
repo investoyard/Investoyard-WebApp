@@ -136,6 +136,16 @@ export class NseEipoAdapter implements RailAdapter {
       throw new RailError('Either upi (UPI flow) or bankAccount (ASBA) is required', this.exchange, 'VALIDATION');
     }
     const upiFlag = req.upi ? 'Y' : 'N';
+    /* A change to an application must echo the timestamp of NSE's last
+       response for it. Without it NSE cannot tell our change from a stale one
+       and refuses it — so refuse here, before a session is opened, with a
+       reason that says what is missing. */
+    if (req.activity !== 'new' && !req.timestamp) {
+      throw new RailError(
+        `A ${req.activity} needs the timestamp from NSE's last response for this application, and none is stored`,
+        this.exchange, 'VALIDATION',
+      );
+    }
     return {
       symbol: req.symbol,
       applicationNumber: req.applicationNumber ?? '',
@@ -152,6 +162,7 @@ export class NseEipoAdapter implements RailAdapter {
       bankAccount: req.bankAccount ?? '',
       ifsc: req.ifsc ?? '',
       subBrokerCode: cred.subBrokerCode ?? '',
+      ...(req.activity !== 'new' ? { timestamp: req.timestamp } : {}),
       bids: req.bids.map((b) => ({
         activityType: ACTIVITY_CODE[req.activity],
         bidReferenceNumber: req.bidReferenceNumber ?? '',
@@ -179,6 +190,7 @@ export class NseEipoAdapter implements RailAdapter {
       ok,
       applicationNumber: res?.applicationNumber,
       bidIds: (res?.bids ?? []).map((b: any) => b.bidReferenceNumber ?? b.bidId).filter(Boolean),
+      timestamp: res?.timestamp != null && String(res.timestamp).trim() ? String(res.timestamp) : undefined,
       errorCode: errorCode != null ? String(errorCode) : undefined,
       message: res?.reason ?? res?.message ?? res?.statusMessage,
       raw: res,

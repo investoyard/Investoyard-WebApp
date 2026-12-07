@@ -103,10 +103,17 @@ export class PartnerBidRefDto {
   @IsOptional() @IsString() consentRef?: string;
 }
 
+/** Every field optional; the service requires at least one change (2026-12-07). */
 export class PartnerBidModifyDto extends PartnerBidRefDto {
-  @IsNumber() lots!: number;
+  @IsOptional() @IsNumber() lots?: number;
   @IsOptional() @IsNumber() price?: number;
   @IsOptional() @IsBoolean() atCutoff?: boolean;
+  @IsOptional() @IsString() upiId?: string;
+  @IsOptional() @IsString() pan?: string;
+  @IsOptional() @IsString() fullName?: string;
+  @IsOptional() @IsString() depository?: string;
+  @IsOptional() @IsString() dpId?: string;
+  @IsOptional() @IsString() clientId?: string;
 }
 
 export class PartnerBidUpiDto extends PartnerBidRefDto {

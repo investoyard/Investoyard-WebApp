@@ -762,8 +762,50 @@ cd apps/mobile && npx tsc --noEmit                 # mobile typecheck
   - after deploy, the live route answers 401 without a key against a 404 control.
 - **The probe technique, for the next read-only check**: `ts.transpileModule` the changed `.ts` files into `dist/modules/partner/` under `probe-` names, rewrite their relative imports to each other, construct the services by hand (real `PrismaService` + `PiiVaultService`, `{}` for deps the path does not touch) under `tenantContext.run`, then delete the probe files in a `finally`. That uses one extra connection pool, no second API and no scratch build.
 
+### One modify for lots, price, UPI, demat, PAN and name (2026-12-07)
+
+- **`POST /partner/v1/bids/modify` takes any of `lots` · `atCutoff` · `price` · `upiId` · `pan` · `fullName` · `depository`/`dpId`/`clientId`**, plus `ref` or `orderId` and the required `consentRef`.
+  - **Only what is sent changes**; at least one change is required.
+  - **`lots` is no longer required**, so every request shape the old endpoint took still works.
+  - **`POST /bids/upi` still works**, and the docs mark it as the older way.
+- **Everything is checked before anything is written, and every problem comes back in one 400** with "The bid was not changed."
+  - **Terms**: `checkPartnerBidTerms` plus `mayReviseTo`. An HNI bid at the exchange may only be raised.
+  - **New UPI**: `mayChangeUpi`, and also refused whenever `amountBlocked` is set. `mayChangeUpi` alone lets a `dp_verified` bid through even though its money is blocked.
+  - **Client details**: `checkPartnerApplicantChange` in shared-types holds them to the formats a new bid needs.
+    - **The demat changes as a whole**: clientId is required, plus dpId for NSDL. The depository stays as it was unless sent.
+    - Blank fields are not changes.
+  - **Finished bids**: `mayChangePartnerBid` refuses `PARTNER_BID_FINAL_STATUSES` (draft · cancelled · withdrawn · rejected · failed · allotted · not_allotted · released).
+- **`BidOperationsService.queueChange` writes it all in ONE `unscopedTx` under the IPO's bid lock.**
+  - **The new-PAN check** (`assertPanFree` with the new `excludeApplicationId`, so a bid never clashes with itself) runs as a guard INSIDE that lock.
+  - **Client details**: PAN, demat and UPI are tokenised BEFORE the transaction and written to `BidApplicant`. The sender reads them fresh at send time, so the operation row carries no PII.
+  - **What reaches the exchange**:
+    - **At the exchange**: ONE `modify` operation carries the bid and the client details. NSE's request holds PAN, demat and UPI beside the bids.
+    - **Not sent yet**: the pending NEW is amended. It is amended even when only client details changed, because that conditional update is what proves the sender has not already picked the bid up with the old ones.
+  - **A new PAN or demat sends a `dp_verified` or `dp_failed` bid back** to `upi_blocked` (when money is blocked) or `mandate_pending`, because the depository verifies again. The response's `statusReset` says so.
+  - **Each change writes a status event** with `detail.changed`. `bidWebhookEvent` maps that to the new **`bid.changed`** webhook. Without the mapping, a change to a bid waiting on its mandate would have fired a second `bid.sent`.
+  - **The instruction log (`BidInstruction`) records WHAT changed and the new terms**, never the new PAN, demat or UPI.
+- **NSE's `timestamp` is now kept and sent back.** `Application.exchangeTimestamp` (new nullable column) holds the `timestamp` from the exchange's last response, verbatim (`DD-MM-YYYY HH:mm:ss`). NSE requires it on every modify or cancel.
+  - The sender stores it from every successful response, `new` or change.
+  - `buildBidSubmission` carries it on a non-new submission only.
+  - **The NSE adapter refuses a modify or cancel without it** (RailError VALIDATION, before any network call).
+  - The simulator answers with one in the same shape.
+  - BSE does not use it.
+- **NOT settled, because only NSE can say**:
+  - which of PAN, demat and UPI it accepts during bidding and which only in its T+1 correction window (`t1Mod*` fields in its IPO master);
+  - whether a higher amount after funds are blocked triggers a new UPI mandate.
+  - **Known limit**: when the exchange refuses a modify, our `BidApplicant` already holds the new details while the exchange keeps the old ones. The refusal is recorded and the partner gets `bid.instruction_refused`. A cancel the exchange refuses has the same limitation.
+- **The first `db push` for this column reported done and never reached the database — THIRD time.** The column was absent with the pool already stopped. Running the push again from `apps/api` applied it in 230 ms. **Check `information_schema.columns` before starting the pool after any schema handshake**: the newly generated client would otherwise select a column that does not exist on every application query.
+- **The website deploy stalled once: 2,370 CPU-seconds and 2.8 GB with no line of output past Next's header**, against a ~3-minute nightly build. It was killed, and `out/` was untouched (the staged deploy doing its job). Cause unknown.
+- **Verified**:
+  - shared-types 829, rail-adapters 86 and API 125 tests;
+  - both typechecks;
+  - **18/18 checks on two throwaway TEST bids under SIHL with fake PANs**, the sender stubbed, "at the exchange" simulated by setting `rail` on the bid, all rows deleted after. The checks: lots + UPI on an unsent bid amend the pending NEW; PAN + demat + name + price at the exchange queue exactly one modify; a clashing PAN gets 409 and changes nothing; re-sending its own PAN is allowed; UPI is refused once funds are blocked; a demat change resets `dp_verified`; three bad fields are reported together; an allotted bid is refused; no PII in the instruction log; change events read as `bid.changed`;
+  - the startup check;
+  - live after deploy: modify and lookup answer 401 without a key against a 404 control.
+- **Multiple bids per application (Bid 1–3) are ON HOLD** until the operator has spoken to Sir. The plan is recorded in this conversation's history, not here.
+
 ## Open items
-- **PARTNER API — the partner's 2026-12-07 asks**: the application lookup is LIVE. **Next: one modify API** (lots, price, UPI, demat and PAN in one call; it must also start carrying NSE's modify `timestamp`, without which no modify works at the exchange). **Multiple bids (Bid 1–3) are on hold** until the operator has spoken to Sir. See *The application lookup*.
+- **PARTNER API — the partner's 2026-12-07 asks**: the application lookup and the one-call modify (lots, price, UPI, demat, PAN, name; NSE timestamp now kept and sent back) are LIVE. **Multiple bids (Bid 1–3) are on hold** until the operator has spoken to Sir. See *The application lookup* and *One modify for lots, price, UPI, demat, PAN and name*.
 - **PARTNER API — left from 2026-11-23**: nothing of Sir's two asks. Worth knowing: only SIHL and Prudent Corporate are switched on; a new partner starts OFF and must be switched on in Partner API → API Access before its keys work.
 - **PARTNER BID API — what live bidding still waits on (2026-11-20).** Code for Phases 0–3 is built, deployed and committed; none of the rest is code. **NSE UAT credentials and certification** (the AIRAN FINSTOCKS logins are of unknown environment) · **counsel** on partners distributing through our membership and the prior-instruction duty · **the exchange member's written agreement** · **member logins for the pilot IPO** (JPL and ARDEE name Dam Capital / Axis Capital; only AIRAN FINSTOCKS exists, so `resolveBidRoute` refuses every IPO today). Then: the partner's limits in the panel → a live key with an IP allowlist → `PARTNER_BIDS_LIVE=true`.
   - **Decisions still open**: **Sir — whether to vault the raw PAN and bank account in old print rows** (`Application.partnerPayload` stores them as sent; screens show them masked; parked on the operator's instruction 2026-11-20) · whether a partner's PRINT for a PAN should block that partner's live BID for it (it does today: a print is `submitted` and counts in `assertPanFree`) · the exchange **category codes** for partner and consumer bids, unverified against the NSE spec.

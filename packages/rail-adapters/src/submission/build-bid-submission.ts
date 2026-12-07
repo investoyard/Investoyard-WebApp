@@ -35,6 +35,8 @@ export interface BidSubmissionInput {
   applicationNumber?: string | null;
   /** the exchange's handle on an existing bid; required for modify/cancel */
   bidReferenceNumber?: string | null;
+  /** NSE: the timestamp from the exchange's last response; the NSE adapter requires it on a modify or cancel */
+  exchangeTimestamp?: string | null;
 
   applicantName?: string | null;
   /** VAULT-RESOLVED plaintext, never a token ref */
@@ -137,6 +139,7 @@ export function buildBidSubmission(input: BidSubmissionInput): BidSubmission {
     clientRef: input.clientRef,
     activity: input.activity,
     bidReferenceNumber: str(input.bidReferenceNumber) || undefined,
+    timestamp: input.activity !== 'new' ? (str(input.exchangeTimestamp) || undefined) : undefined,
     symbol,
     category,
     applicationNumber: str(input.applicationNumber) || undefined,

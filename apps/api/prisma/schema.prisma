@@ -1142,6 +1142,10 @@ model Application {
   applicationNumber  String?
   asbaFormNo         String? // ASBA print-form number, allocated from the IPO's active "PDF Printing" series
   bidReferenceNumber String?
+  /// NSE: the `timestamp` from the exchange's LAST response for this
+  /// application, kept verbatim ("01-12-2015 14:55:32"). NSE requires it back
+  /// on every modify or cancel, and refuses a change without it (2026-12-07).
+  exchangeTimestamp  String?
   upiFlag            String?
   asbaBlockRef       String?
   remark             String? // our bid UID, echoed to rail

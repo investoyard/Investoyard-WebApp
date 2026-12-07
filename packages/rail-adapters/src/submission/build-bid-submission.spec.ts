@@ -124,6 +124,14 @@ describe('buildBidSubmission — what it refuses', () => {
     expect(r.bidReferenceNumber).toBe('ABCD');
   });
 
+  it('carries the exchange timestamp on a modify, never on a new bid', () => {
+    const m = buildBidSubmission({
+      ...VALID, activity: 'modify', bidReferenceNumber: 'ABCD', applicationNumber: '1200299929020', exchangeTimestamp: ' 01-12-2015 14:55:32 ',
+    });
+    expect(m.timestamp).toBe('01-12-2015 14:55:32');
+    expect(buildBidSubmission({ ...VALID, exchangeTimestamp: '01-12-2015 14:55:32' }).timestamp).toBeUndefined();
+  });
+
   it('refuses a missing symbol or category', () => {
     expect(reason({ symbol: '' })).toContain('IPO symbol is missing');
     expect(reason({ category: '' })).toContain('investor category is missing');

@@ -335,10 +335,13 @@ export class ApplicationsService {
     tenantId: string,
     prefix = '',
     testMode = false,
+    /** a modify that changes the PAN must not collide with the bid being changed */
+    excludeApplicationId?: string,
   ) {
     if (!panHash) throw new BadRequestException(`${prefix}This applicant has no PAN on file.`);
     const dup = await tx.application.findFirst({
       where: {
+        ...(excludeApplicationId ? { id: { not: excludeApplicationId } } : {}),
         ipoId,
         status: { notIn: ['draft', 'failed', 'rejected'] },
         ...this.panBucketWhere(applicantType),

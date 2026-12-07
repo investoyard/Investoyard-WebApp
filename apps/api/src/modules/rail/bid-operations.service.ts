@@ -39,12 +39,12 @@ export class BidOperationsService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   /** The share quantity a bid currently stands at. */
-  private qtyOf(app: { shareQty: number | null; lots: number; ipo?: { lotSize: number | null } }) {
+  qtyOf(app: { shareQty: number | null; lots: number; ipo?: { lotSize: number | null } }) {
     return app.shareQty ?? app.lots * (app.ipo?.lotSize ?? 0);
   }
 
   /** Has this bid actually reached an exchange? Decides whether SEBI applies. */
-  private atExchange(app: { applicationNumber: string | null; rail: string | null }) {
+  atExchange(app: { applicationNumber: string | null; rail: string | null }) {
     return !!app.applicationNumber && !!app.rail;
   }
 
@@ -190,6 +190,100 @@ export class BidOperationsService implements OnModuleInit, OnModuleDestroy {
         },
       });
       return op;
+    }).then((r) => { this.kick(); return r; });
+  }
+
+  /**
+   * One change to a placed PARTNER bid — new lots or price, a new UPI ID, demat,
+   * PAN or name, in any combination — in ONE transaction and, when the bid is
+   * at the exchange, ONE modify (2026-12-07).
+   *
+   * NSE's modify request carries the PAN, demat and UPI beside the bid, so a
+   * single restatement tells the exchange everything. The new client details
+   * are written to the bid's `BidApplicant` row and read fresh by the sender,
+   * exactly as a new bid's are — the operation row carries no PII.
+   *
+   * Not at the exchange yet: the pending NEW is what will be sent, so it is
+   * amended — even when only the client details changed, because that
+   * conditional update is what proves the sender has not already picked it up
+   * with the old ones.
+   *
+   * A new PAN or demat means the depository checks it again, so a bid it had
+   * already verified (or refused) goes back to the step before.
+   *
+   * `guard` runs inside the transaction, under the IPO's bid lock — the
+   * one-PAN-per-IPO check for a new PAN belongs there, or two changes could
+   * both pass it.
+   */
+  async queueChange(
+    applicationId: string,
+    change: {
+      terms?: { qty: number; price: number | null; amount: number; lots: number; atCutoff: boolean };
+      /** BidApplicant columns, PII already tokenised */
+      applicant?: Record<string, unknown>;
+      /** PAN or demat changed: the depository verifies again */
+      identityChanged: boolean;
+      changed: string[];
+    },
+    guard?: (tx: any) => Promise<void>,
+  ) {
+    const app: any = await this.loadApp(applicationId);
+    const atExchange = this.atExchange(app);
+    const t = change.terms;
+    if (t) {
+      const check = mayReviseTo(app.category, this.qtyOf(app), t.qty, atExchange);
+      if (!check.ok) throw new BadRequestException(check.reason);
+    }
+    const pendingNew: any = atExchange ? null : await this.prisma.bidOperation.findFirst({
+      where: { applicationId: app.id, action: 'new', state: 'pending' },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    return this.unscopedTx(async (tx) => {
+      await this.lockIpoBids(tx, app.ipoId);
+      if (guard) await guard(tx);
+
+      const price = t ? t.price : (app.bidPrice != null ? Number(app.bidPrice) : null);
+      const atCutoff = t ? t.atCutoff : app.atCutoff;
+      let op: any = null;
+      if (atExchange) {
+        op = await tx.bidOperation.create({
+          data: this.intent(
+            { ...app, atCutoff, bidPrice: price != null ? new Prisma.Decimal(price) : null },
+            'modify', t ? t.qty : this.qtyOf(app), price,
+          ),
+        });
+      } else if (pendingNew) {
+        op = await this.amendPendingNew(tx, pendingNew, t
+          ? { qty: t.qty, price: price != null ? new Prisma.Decimal(price) : null, atCutoff }
+          : { qty: pendingNew.qty });
+      }
+
+      if (change.applicant && Object.keys(change.applicant).length) {
+        await tx.bidApplicant.update({ where: { applicationId: app.id }, data: change.applicant });
+      }
+      const resetTo = change.identityChanged && ['dp_verified', 'dp_failed'].includes(app.status)
+        ? (app.amountBlocked != null ? 'upi_blocked' : 'mandate_pending')
+        : null;
+      await tx.application.update({
+        where: { id: app.id },
+        data: {
+          ...(t ? {
+            shareQty: t.qty, lots: t.lots, atCutoff,
+            bidPrice: price != null ? new Prisma.Decimal(price) : null,
+            amount: new Prisma.Decimal(t.amount),
+          } : {}),
+          ...(resetTo ? { status: resetTo } : {}),
+        },
+      });
+      await tx.applicationStatusEvent.create({
+        data: {
+          applicationId: app.id,
+          status: resetTo ?? app.status,
+          detail: { changed: change.changed, by: 'partner', opId: op?.id ?? null, ...(resetTo ? { verifyAgain: true } : {}) } as any,
+        },
+      });
+      return { op, atExchange, statusReset: resetTo as string | null };
     }).then((r) => { this.kick(); return r; });
   }
 
@@ -588,7 +682,8 @@ export class BidOperationsService implements OnModuleInit, OnModuleDestroy {
             bidReferenceNumber: reference ?? app.bidReferenceNumber,
             upiFlag: req.upi ? 'Y' : 'N',
             rejectionReason: null,
-          },
+            ...(res?.timestamp ? { exchangeTimestamp: res.timestamp } : {}),
+          } as any,
         });
         await tx.applicationStatusEvent.create({
           data: { applicationId: app.id, status, detail: { opId: op.id, sent: true } as any },
@@ -596,7 +691,12 @@ export class BidOperationsService implements OnModuleInit, OnModuleDestroy {
       } else {
         await tx.application.update({
           where: { id: app.id },
-          data: { rejectionReason: null, ...(reference ? { bidReferenceNumber: reference } : {}) },
+          data: {
+            rejectionReason: null,
+            ...(reference ? { bidReferenceNumber: reference } : {}),
+            // NSE answers every change with a new timestamp; the next change must send THAT one.
+            ...(res?.timestamp ? { exchangeTimestamp: res.timestamp } : {}),
+          } as any,
         });
         await tx.applicationStatusEvent.create({
           data: { applicationId: app.id, status: app.status, detail: { opId: op.id, action: op.action, sent: true } as any },
@@ -636,6 +736,7 @@ export class BidOperationsService implements OnModuleInit, OnModuleDestroy {
       category: app.category,
       applicationNumber: app.applicationNumber,
       bidReferenceNumber: app.bidReferenceNumber,
+      exchangeTimestamp: (app as any).exchangeTimestamp ?? null,
       applicantName: b.fullName,
       pan: await this.resolveOrBlank(b.panTokenRef),
       depository: b.depository,
@@ -679,6 +780,7 @@ export class BidOperationsService implements OnModuleInit, OnModuleDestroy {
       category: app.category,
       applicationNumber: app.applicationNumber,
       bidReferenceNumber: app.bidReferenceNumber,
+      exchangeTimestamp: (app as any).exchangeTimestamp ?? null,
       applicantName: app.profile?.fullName,
       pan,
       depository: demat.depository,
@@ -716,6 +818,14 @@ function simulateExchange(op: any, app: any): BidResult {
     ok: true,
     applicationNumber: app.applicationNumber,
     bidIds: [`SIM-${String(op.id).slice(0, 8).toUpperCase()}`],
+    timestamp: simTimestamp(),
     raw: { simulated: true, action: op.action },
   } as BidResult;
+}
+
+/** NSE's timestamp shape, "DD-MM-YYYY HH:mm:ss" in IST, so a test modify carries one exactly as a live one would. */
+function simTimestamp(): string {
+  const d = new Date(Date.now() + 330 * 60_000);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${p(d.getUTCDate())}-${p(d.getUTCMonth() + 1)}-${d.getUTCFullYear()} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())}`;
 }

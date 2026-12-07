@@ -2,7 +2,8 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import {
-  PARTNER_BID_BATCH_MAX, UPI_PATTERN, bidWebhookEvent, checkPartnerBid, checkPartnerBidTerms,
+  PARTNER_BID_BATCH_MAX, UPI_PATTERN, bidWebhookEvent, checkPartnerApplicantChange, checkPartnerBid, checkPartnerBidTerms,
+  mayChangePartnerBid, mayReviseTo,
   istToday, limitsSaveProblems, liveLimitProblems, mayAcceptBid, normaliseLimitSymbols, mayChangeUpi, panBucketOf,
   type PartnerBidInput, type PartnerBidIpo, type PartnerBidLimits,
 } from '@investoyard/shared-types';
@@ -259,27 +260,122 @@ export class PartnerBidsService {
     return app;
   }
 
-  /** POST /partner/v1/bids/modify — new lots (and price). ICDR limits apply. */
-  async modify(ctx: PartnerCtx, allowlist: string[], dto: Ref & { lots: number; price?: number | null; atCutoff?: boolean; consentRef: string }) {
+  /**
+   * POST /partner/v1/bids/modify — change a placed bid (2026-12-07): the lots,
+   * price or cut-off, the UPI ID, the demat account, the PAN or the name, in any
+   * combination, in ONE call. Only what is sent is changed; at least one thing
+   * must be.
+   *
+   * EVERYTHING IS CHECKED BEFORE ANYTHING IS WRITTEN, and then it is written in
+   * one transaction, so a call either changes all it asked for or nothing:
+   * - new terms: the same rules as placing, and ICDR's up-only rule for HNI;
+   * - a new UPI ID: refused once funds are blocked — they sit behind the old ID;
+   * - a new PAN: the one-application-per-PAN rule runs again, under the IPO lock;
+   * - a new PAN or demat: the depository verifies it again.
+   *
+   * At the exchange it is ONE modify carrying everything, since NSE's request
+   * holds the PAN, demat and UPI beside the bid. `POST /bids/upi` still works.
+   */
+  async modify(
+    ctx: PartnerCtx,
+    allowlist: string[],
+    dto: Ref & {
+      lots?: number; price?: number | null; atCutoff?: boolean; consentRef: string;
+      upiId?: string; pan?: string; fullName?: string; depository?: string; dpId?: string; clientId?: string;
+    },
+  ) {
     this.assertCaller(ctx, allowlist);
     if (!String(dto?.consentRef ?? '').trim()) throw new BadRequestException('consentRef is required.');
     const app = await this.findOwn(ctx, dto);
-    if (!app.testMode) this.assertWindow(app.ipo);
-    const atCutoff = dto.atCutoff ?? app.atCutoff;
-    const t = checkPartnerBidTerms(
-      { category: app.category, lots: dto.lots, atCutoff, price: atCutoff ? null : (dto.price ?? (app.bidPrice != null ? Number(app.bidPrice) : null)) },
-      this.bidIpo(app.ipo),
+
+    const termsSent = dto.lots != null || dto.price != null || dto.atCutoff != null;
+    const who = checkPartnerApplicantChange(
+      { fullName: dto.fullName, pan: dto.pan, depository: dto.depository, dpId: dto.dpId, clientId: dto.clientId, upiId: dto.upiId },
+      { depository: app.bidApplicant?.depository },
     );
-    if (!t.ok) throw new BadRequestException({ statusCode: 400, error: 'Bad Request', message: 'The bid was not changed.', problems: t.problems });
+    if (!termsSent && who.ok && who.changed.length === 0) {
+      throw new BadRequestException('Send at least one thing to change: lots, price, atCutoff, upiId, pan, fullName, or the demat (depository, dpId, clientId).');
+    }
+
+    const problems: string[] = [];
+    const state = mayChangePartnerBid(app.status);
+    if (!state.ok) problems.push(state.reason!);
     if (!app.testMode) {
+      try { this.assertWindow(app.ipo); } catch (e: any) { problems.push(e?.message ?? 'Bidding is not open.'); }
+    }
+    if (!who.ok) problems.push(...who.problems);
+
+    let terms: any = null;
+    if (termsSent) {
+      const atCutoff = dto.atCutoff ?? app.atCutoff;
+      const t = checkPartnerBidTerms(
+        { category: app.category, lots: dto.lots ?? app.lots, atCutoff, price: atCutoff ? null : (dto.price ?? (app.bidPrice != null ? Number(app.bidPrice) : null)) },
+        this.bidIpo(app.ipo),
+      );
+      if (!t.ok) problems.push(...t.problems);
+      else {
+        terms = t.terms;
+        const revise = mayReviseTo(app.category, this.bidOps.qtyOf(app), terms.qty, this.bidOps.atExchange(app));
+        if (!revise.ok) problems.push(revise.reason!);
+      }
+    }
+
+    const patch = who.ok ? who.patch : {};
+    if (patch.upiId) {
+      const u = mayChangeUpi(app.status, this.bidOps.atExchange(app));
+      if (!u.ok) problems.push(u.reason!);
+      else if (app.amountBlocked != null && Number(app.amountBlocked) > 0) {
+        problems.push('The funds are already blocked against the current UPI ID, and a block cannot be moved to another ID.');
+      }
+    }
+    if (problems.length) {
+      throw new BadRequestException({ statusCode: 400, error: 'Bad Request', message: 'The bid was not changed.', problems: [...new Set(problems)] });
+    }
+    if (terms && !app.testMode) {
       const l = await this.limitsOf(this.prisma, ctx.tenant.id);
-      const lp = liveLimitProblems(l, { ipoSymbol: app.ipo.symbol, amounts: [t.terms.amount], usedBids: 0, usedAmount: 0 })
+      const lp = liveLimitProblems(l, { ipoSymbol: app.ipo.symbol, amounts: [terms.amount], usedBids: 0, usedAmount: 0 })
         .filter((m) => !/live bids today/.test(m)); // a modify is not a new bid; the per-bid cap and IPO list still hold
       if (lp.length) throw new ForbiddenException({ statusCode: 403, error: 'Forbidden', message: 'The bid was not changed — it would be outside your live bidding limits.', problems: lp });
     }
-    const op = await this.bidOps.queueModify(app.id, t.terms.qty, t.terms.price, { amount: t.terms.amount, lots: t.terms.lots, atCutoff });
-    await this.record(ctx, 'modify', app.id, app.partnerOrderId, String(dto.consentRef), t.terms);
-    return { ref: app.id, orderId: app.partnerOrderId, ...t.terms, operationId: op?.id ?? null };
+
+    // Tokenise before the transaction: a vault call inside the lock only makes other bids wait.
+    const applicant: Record<string, unknown> = {};
+    let newPanHash: string | null = null;
+    if (patch.fullName) applicant.fullName = patch.fullName;
+    if (patch.pan) {
+      newPanHash = this.vault.hash(patch.pan);
+      applicant.panHash = newPanHash;
+      applicant.panTokenRef = await this.vault.tokenize(patch.pan);
+    }
+    if (patch.demat) {
+      applicant.depository = patch.demat.depository;
+      applicant.dpId = patch.demat.dpId;
+      applicant.clientIdTokenRef = await this.vault.tokenize(patch.demat.clientId);
+    }
+    if (patch.upiId) applicant.upiTokenRef = await this.vault.tokenize(patch.upiId);
+
+    const changed: string[] = [...(terms ? ['terms'] : []), ...(who.ok ? who.changed : [])];
+    const panChanged = !!newPanHash && newPanHash !== app.bidApplicant?.panHash;
+    const r = await this.bidOps.queueChange(app.id, {
+      terms: terms ? { qty: terms.qty, price: terms.price, amount: terms.amount, lots: terms.lots, atCutoff: terms.atCutoff } : undefined,
+      applicant,
+      identityChanged: panChanged || !!patch.demat,
+      changed,
+    }, panChanged ? async (tx) => {
+      await this.apps.assertPanFree(tx, app.ipoId, newPanHash, app.applicantType, ctx.tenant.id, '', app.testMode, app.id);
+    } : undefined);
+
+    // The instruction log names WHAT changed, never the new PAN, demat or UPI.
+    await this.record(ctx, 'modify', app.id, app.partnerOrderId, String(dto.consentRef), { changed, ...(terms ?? {}) });
+    return {
+      ref: app.id,
+      orderId: app.partnerOrderId,
+      changed,
+      ...(terms ?? {}),
+      restatedAtExchange: r.atExchange && !!r.op,
+      statusReset: r.statusReset,
+      operationId: r.op?.id ?? null,
+    };
   }
 
   /** POST /partner/v1/bids/cancel — withdraw a bid. Retail and reserved only once it is at the exchange. */
