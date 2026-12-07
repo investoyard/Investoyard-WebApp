@@ -2811,6 +2811,16 @@ The family is already tracked here; these are new shapes, and **three of five re
 - **Verified by running them, not by reading the setting**: BotLog ran under S4U (result 0, 18 rows written); the watcher was stopped on purpose and the PartnerRoutes task restarted it in **session 0** (no logged-in user), where it stayed up with its heartbeat refreshing on schedule. The nightly rebuild's first S4U run is the next 04:30 — read `daily-rebuild-health.csv` the morning after.
 - **An unelevated shell cannot read the command line of a process in session 0**, so `Get-CimInstance Win32_Process … CommandLine -like '*partner-sites-watch.js*'` finds NOTHING for an S4U-started watcher and reads like it died. Check the pid in `partner-sites-watch.pid` with `Get-Process -Id`, and the heartbeat age in `partner-sites-status.json` (rewritten once a minute when idle, so up to ~80 s old is normal).
 - **S4U has no network credentials** — fine here, since every task works on local files, the local API and localhost Postgres. A future task that needs a network share would need a stored-password principal instead.
+- **FILES CREATED BY THE S4U TASKS ARE OWNED BY `BUILTIN\Administrators`, AND A NORMAL SHELL CANNOT DELETE THEM** (found 2026-12-07, the first manual website deploy since the switch).
+  - **Why**: an S4U logon is not UAC-filtered, so the nightly rebuild runs with a full admin token. Every file it writes in `apps/web/out-staging`, `.next` and `out` came out owned by Administrators, with only `Users:(RX)` for everyone else.
+  - **The symptom is a build that never finishes.** `next build` starts by clearing `out-staging`, cannot delete the nightly's files, and retries. Two deploys burned 2,370 and 1,700 CPU-seconds and ~3 GB each with **not one line printed past Next's header**, against a normal 184 s. `rm -rf out-staging` in the deploy command had also been failing silently all along.
+  - **The tell**: `out-staging` still dated from 04:33 after a "clear", and `rm` on one of its files printed `Permission denied`.
+  - **Fixed by the operator, elevated, once**: `icacls D:\Investoyard\apps\web /grant "FINWAVE-WEB\finwave:(OI)(CI)M" /T /C /Q`, and the same for `apps\partner`. `(OI)(CI)` makes files the nightly creates later inherit it, so manual and nightly builds can share the folders again. The build that followed took 3 minutes.
+  - **A cache was blamed first, wrongly.** The webpack cache was moved aside and put back; it was never broken. **When a build hangs with no output, test whether its output folder can actually be deleted before suspecting the cache or the code.**
+- **Publishing the website by hand** (PowerShell, the API pool running):
+  1. Check the build path: `cd D:\Investoyard; node scripts/api-forward.js --check`.
+  2. Clear the fetch cache and the staging folder: `Remove-Item -Recurse -Force D:\Investoyard\apps\web\.next\cache\fetch-cache, D:\Investoyard\apps\web\out-staging -ErrorAction SilentlyContinue`.
+  3. Build and publish: `cd D:\Investoyard\apps\web; npm run deploy`. It ends in `PUBLISHED — live index.html …`, or a refusal that leaves the live site untouched.
 
 ## Read next
 `docs/Investoyard - Project Status & Handoff.md`, `RUNNING.md`, and the memory files auto-loaded each session.
