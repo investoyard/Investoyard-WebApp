@@ -9,7 +9,7 @@ import { Icon } from '@/components/Icon';
 import * as api from '@/lib/tenants-admin';
 import {
   API_BASE, ENDPOINTS, ERRORS, GROUPS, LANGS, WEBHOOK_EVENTS, WEBHOOK_SAMPLE, WEBHOOK_VERIFY,
-  codeSample, exampleUrl, prettyJson, type ApiEndpoint, type ApiField, type ApiParam, type Lang,
+  codeSample, endpointScopes, exampleUrl, prettyJson, type ApiEndpoint, type ApiField, type ApiParam, type Lang,
 } from '@/lib/partnerApiDocs';
 
 /**
@@ -149,6 +149,10 @@ function trySeed(ep: ApiEndpoint, ctx: api.PartnerDocsContext | null) {
       const stamp = Date.now().toString(36).toUpperCase();
       body.bids = body.bids.map((b: any) => ({ ...b, orderId: `TRY-${stamp}`, pan: randomPan() }));
     }
+    // The lookup: this account's latest printed form, so the first click finds something.
+    if (ep.id === 'application-lookup' && s?.printedIpoSymbol && s?.printedFormNo) {
+      body = { ipoSymbol: s.printedIpoSymbol, applicationNumber: s.printedFormNo };
+    }
   }
   return { values, bodyText: body ? prettyJson(body) : '' };
 }
@@ -252,7 +256,13 @@ function EndpointSection({ ep, ctx, tenantId, lang, setLang }: {
         <CopyButton text={path} label="Copy URL" />
       </div>
       <p className="apx-sum">{ep.summary}</p>
-      <div className="apx-needs">Needs the <b>{LABEL.get(ep.scope) ?? ep.scope}</b> API group <span className="mono muted">({ep.scope})</span></div>
+      <div className="apx-needs">
+        Needs {endpointScopes(ep).length > 1 ? 'any one of ' : ''}the{' '}
+        {endpointScopes(ep).map((s, i) => (
+          <span key={s}>{i > 0 ? ' or ' : ''}<b>{LABEL.get(s) ?? s}</b> <span className="mono muted">({s})</span></span>
+        ))}{' '}
+        API group{endpointScopes(ep).length > 1 ? 's' : ''}
+      </div>
 
       {ep.details?.map((d) => <p key={d} className="apx-p">{d}</p>)}
 
@@ -318,7 +328,7 @@ export default function PartnerApiDocsPage() {
   // An operator with no partner picked reads the whole reference.
   const allOpen = operator && !ctx?.tenant;
   const enabledScopes = new Set<string>(allOpen ? PARTNER_SCOPE_META.map((s) => s.key) : (ctx?.enabled ? ctx?.scopes ?? [] : []));
-  const isOn = (ep: ApiEndpoint) => enabledScopes.has(ep.scope);
+  const isOn = (ep: ApiEndpoint) => endpointScopes(ep).some((s) => enabledScopes.has(s));
   // What this page lists: the account's APIs only, nothing about the rest.
   const shown = ENDPOINTS.filter(isOn);
   const groupsShown = GROUPS.filter((g) => shown.some((e) => e.group === g.id));

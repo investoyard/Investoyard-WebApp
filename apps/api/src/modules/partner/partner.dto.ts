@@ -118,6 +118,17 @@ export class PartnerSimulateDto extends PartnerBidRefDto {
   @IsOptional() @IsNumber() allottedLots?: number;
 }
 
+/**
+ * POST /partner/v1/applications/lookup — one application, by IPO and either its
+ * application number or the applicant's PAN. A POST so the PAN never sits in a
+ * URL (and so in a server log). The service decides what is valid.
+ */
+export class PartnerLookupDto {
+  @IsOptional() @IsString() ipoSymbol?: string;
+  @IsOptional() @IsString() applicationNumber?: string;
+  @IsOptional() @IsString() pan?: string;
+}
+
 export class PartnerWebhookDto {
   @IsString() url!: string;
   @IsOptional() @IsBoolean() active?: boolean;

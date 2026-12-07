@@ -9,6 +9,7 @@ import { sha256 } from './partner.guard';
 import { PARTNER_API_OFF_MESSAGE, effectiveIpoStatus, isPartnerScope, istToday, isPublicDoc, keyScopesProblem, partnerIpoDetails } from '@investoyard/shared-types';
 import { resolveTenantAccess, resolveTenantScopes } from './partner-scope';
 import { PartnerApplicantDto, PartnerPrintFormsDto } from './partner.dto';
+import { allotmentResult } from './partner-read.util';
 
 /**
  * Partner Print-PDF service. The partner sends final data; we store it under the
@@ -851,7 +852,7 @@ export class PartnerService {
    */
 
   /** Applications created by this partner's print-forms calls. */
-  private ownPrintsWhere(tenantId: string) {
+  ownPrintsWhere(tenantId: string) {
     return { tenantId, applyMethod: 'pdf' as const, idempotencyKey: { startsWith: 'partner:' } };
   }
 
@@ -957,6 +958,15 @@ export class PartnerService {
       include: { profile: { select: { fullName: true, panTokenRef: true } }, ipo: { select: { symbol: true } } },
     });
     if (!r) throw new NotFoundException('No print with that applicationRef for your account.');
+    return this.printDetailOf(r);
+  }
+
+  /**
+   * One printed form, masked, from a row that includes `profile` (fullName,
+   * panTokenRef) and `ipo` (symbol). Shared by print detail and the
+   * application lookup, so the two describe a print the same way.
+   */
+  async printDetailOf(r: any) {
     const p = (r.partnerPayload ?? {}) as any;
     return {
       ...(await this.printRow(r)),
@@ -1063,11 +1073,7 @@ export class PartnerService {
 
     const out = [];
     for (const r of rows as any[]) {
-      const lot = r.ipo?.lotSize ?? 0;
-      const recorded = !!r.allottedAt;
-      const result = !recorded ? 'pending'
-        : r.status === 'allotted' ? 'allotted'
-          : r.allotmentReason ? 'rejected' : 'not_allotted';
+      const a = allotmentResult(r, r.ipo?.lotSize, received.has(r.ipoId));
       out.push({
         applicationRef: r.id,
         formNo: r.asbaFormNo ?? null,
@@ -1076,14 +1082,7 @@ export class PartnerService {
         fullName: (r.partnerPayload as any)?.fullName ?? r.profile?.fullName ?? null,
         panMasked: await this.maskedPan(r.partnerPayload, r.profile),
         appliedLots: r.lots,
-        result,
-        reason: r.allotmentReason ?? null,
-        allottedLots: recorded ? (r.allottedLots ?? 0) : null,
-        allottedShares: recorded ? (r.allottedLots ?? 0) * lot : null,
-        allottedAmount: recorded && r.allottedAmount != null ? Number(r.allottedAmount) : null,
-        refundAmount: recorded && r.refundAmount != null ? Number(r.refundAmount) : null,
-        recordedAt: r.allottedAt ?? null,
-        registrarFileReceived: received.has(r.ipoId),
+        ...a,
       });
     }
     return {

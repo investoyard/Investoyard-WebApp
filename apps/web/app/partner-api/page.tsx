@@ -5,7 +5,7 @@ import type { ReactNode } from 'react';
 import { PARTNER_SCOPE_META } from '@investoyard/shared-types';
 import {
   ENDPOINTS, ERRORS, GROUPS, LANGS, PUBLIC_BASE, WEBHOOK_EVENTS, WEBHOOK_SAMPLE, WEBHOOK_VERIFY,
-  codeSample, prettyJson, type ApiEndpoint, type Lang,
+  codeSample, endpointScopes, prettyJson, type ApiEndpoint, type Lang,
 } from '@/lib/partnerApiDocs';
 import { PaCodeTabs } from './code-tabs';
 /* The canonical and og:url are ABSOLUTE by necessity, so they are built from
@@ -78,7 +78,13 @@ function PaEndpoint({ ep }: { ep: ApiEndpoint }) {
         <span className="pa-endpoint-path">{ep.path}</span>
       </div>
       <p>{ep.summary}</p>
-      <p className="pa-scope-line">Needs the <code>{ep.scope}</code> scope — {SCOPE_LABEL.get(ep.scope) ?? ep.scope}.</p>
+      <p className="pa-scope-line">
+        Needs {endpointScopes(ep).length > 1 ? 'any one of ' : ''}the{' '}
+        {endpointScopes(ep).map((s, i) => (
+          <span key={s}>{i > 0 ? ' or ' : ''}<code>{s}</code> ({SCOPE_LABEL.get(s) ?? s})</span>
+        ))}{' '}
+        scope{endpointScopes(ep).length > 1 ? 's' : ''}.
+      </p>
       {ep.details?.map((d) => <p key={d}>{d}</p>)}
       {ep.id === 'print-forms' && (
         <div className="pa-callout">

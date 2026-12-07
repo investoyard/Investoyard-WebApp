@@ -4,9 +4,10 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { tenantContext } from '../../common/tenant-context';
 import { PartnerService } from './partner.service';
 import { PartnerBidsService, type PartnerCtx } from './partner-bids.service';
+import { PartnerLookupService } from './partner-lookup.service';
 import { resolveTenantAccess } from './partner-scope';
 import {
-  PartnerBidBatchDto, PartnerBidModifyDto, PartnerBidRefDto, PartnerBidUpiDto, PartnerPrintFormsDto, PartnerSimulateDto,
+  PartnerBidBatchDto, PartnerBidModifyDto, PartnerBidRefDto, PartnerBidUpiDto, PartnerLookupDto, PartnerPrintFormsDto, PartnerSimulateDto,
 } from './partner.dto';
 
 /**
@@ -29,7 +30,8 @@ import {
 
 type Kind = 'get' | 'post';
 interface TryDef {
-  scope: PartnerScope;
+  /** one scope, or ANY ONE of several (the application lookup) */
+  scope: PartnerScope | PartnerScope[];
   kind: Kind;
   dto?: new () => object;
   run: (c: TryCtx) => Promise<unknown>;
@@ -39,6 +41,8 @@ interface TryCtx {
   q: Record<string, string>;
   body: any;
   bidCtx: PartnerCtx;
+  /** the account's API groups — the lookup filters what it returns by them */
+  scopes: string[];
 }
 
 const num = (v: unknown) => (v === undefined || v === null || v === '' ? undefined : Number(v));
@@ -51,6 +55,7 @@ export class PartnerTryService {
     private readonly prisma: PrismaService,
     private readonly partner: PartnerService,
     private readonly bids: PartnerBidsService,
+    private readonly lookupSvc: PartnerLookupService,
   ) {}
 
   /** The endpoint ids are the API Docs page's own ids, so the two cannot drift. */
@@ -83,6 +88,8 @@ export class PartnerTryService {
     'bid-summary': { scope: 'bids:read', kind: 'get',
       run: ({ bidCtx, q }) => this.bids.summary(bidCtx, [], { ipoSymbol: q.ipoSymbol }) },
     'bid-limits': { scope: 'bids:read', kind: 'get', run: ({ bidCtx }) => this.bids.limits(bidCtx) },
+    'application-lookup': { scope: ['bids:read', 'prints:read'], kind: 'post', dto: PartnerLookupDto,
+      run: ({ bidCtx, body, scopes }) => this.lookupSvc.lookup(bidCtx, [], scopes, body) },
     'simulate': { scope: 'bids:write', kind: 'post', dto: PartnerSimulateDto,
       run: ({ bidCtx, body }) => this.bids.simulate(bidCtx, [], body) },
   };
@@ -141,6 +148,7 @@ export class PartnerTryService {
       samples: {
         applicationRef: latest?.rows?.[0]?.applicationRef ?? null,
         printedIpoSymbol: latest?.rows?.[0]?.ipoSymbol ?? null,
+        printedFormNo: latest?.rows?.[0]?.formNo ?? null,
         openIpoSymbol: open?.ipos?.[0]?.symbol ?? null,
       },
     };
@@ -160,10 +168,11 @@ export class PartnerTryService {
 
     const access = await resolveTenantAccess(this.prisma, t.id);
     if (!access.enabled) return done(403, { statusCode: 403, error: 'Forbidden', message: PARTNER_API_OFF_MESSAGE });
-    if (!(access.scopes as string[]).includes(def.scope)) {
+    const accepted = Array.isArray(def.scope) ? def.scope : [def.scope];
+    if (!accepted.some((s) => (access.scopes as string[]).includes(s))) {
       return done(403, {
         statusCode: 403, error: 'Forbidden',
-        message: `This endpoint requires the "${def.scope}" scope. Your account does not have it enabled — contact the operator to request it.`,
+        message: `This endpoint requires the "${accepted.join('" or "')}" scope. Your account does not have it enabled — contact the operator to request it.`,
       });
     }
 
@@ -176,9 +185,9 @@ export class PartnerTryService {
       // The same validation the real endpoint applies, so a bad body gets the same 400.
       const body = def.dto ? await this.pipe.transform(req.body ?? {}, { type: 'body', metatype: def.dto, data: '' }) : undefined;
       const result = await tenantContext.run({ tenantId: t.id, tenantSlug: t.slug, userId: callerId }, () =>
-        def.run({ tenant, q, body, bidCtx }),
+        def.run({ tenant, q, body, bidCtx, scopes: access.scopes as string[] }),
       );
-      return done(def.kind === 'post' ? 201 : 200, result ?? null);
+      return done(def.kind === 'post' && String(req.endpoint) !== 'application-lookup' ? 201 : 200, result ?? null);
     } catch (e: any) {
       if (e instanceof HttpException) {
         const r = e.getResponse();

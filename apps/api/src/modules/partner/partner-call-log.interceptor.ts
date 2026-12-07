@@ -1,4 +1,5 @@
 import { CallHandler, ExecutionContext, Injectable, NestInterceptor } from '@nestjs/common';
+import { HTTP_CODE_METADATA } from '@nestjs/common/constants';
 import { Observable, tap } from 'rxjs';
 import { PrismaService } from '../../prisma/prisma.service';
 import { tenantContext } from '../../common/tenant-context';
@@ -43,7 +44,8 @@ export class PartnerCallLogInterceptor implements NestInterceptor {
       tap({
         // Nest applies the status code AFTER this observable emits, so reading
         // it here gives 200 for a POST. The default it will apply is stated.
-        next: () => write('ok', req.method === 'POST' ? 201 : 200),
+        // A handler's own @HttpCode wins (the application lookup is a POST that answers 200).
+        next: () => write('ok', Reflect.getMetadata(HTTP_CODE_METADATA, ctx.getHandler()) ?? (req.method === 'POST' ? 201 : 200)),
         error: (e: any) => write('error', typeof e?.getStatus === 'function' ? e.getStatus() : 500, String(e?.message ?? e)),
       }),
     );

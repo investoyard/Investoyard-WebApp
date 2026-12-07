@@ -727,7 +727,43 @@ cd apps/mobile && npx tsc --noEmit                 # mobile typecheck
 - **The auto-mode classifier refused three things, all reasonably**: deleting the `apps/api/dist-check` scratch folder, `rm -rf` of the web build caches, and creating a temporary superadmin login. So the admin docs page was checked in headless Chrome with its API calls answered by CDP `Fetch` interception (fixed data in the real shapes) — 19 checks — while the Try-it path was proved separately against live data through the compiled service (12 checks). **Ask the operator to delete scratch folders, and do not plan a verification that needs a new privileged account.** A web build without the cache clear replays the fetch cache, which is acceptable only when the live site was built from the same cache.
 - **The signed-in docs page was checked by the operator** ("DONE").
 
+### The application lookup — one API by IPO + application number or PAN (2026-12-07)
+
+**A partner asked for three things (2026-12-07): multiple bids per application, one modify API, and reports by client and by application number.** Operator decisions the same day:
+- **multiple bids (Bid 1–3) are ON HOLD** until the operator has spoken to Sir;
+- **the one modify API is next**, and it must let the partner change lots, price, UPI, demat AND PAN;
+- **no client-code field.** The partner looks applications up by IPO + application number or IPO + PAN, which also works for every record already made. A new client-code field would only cover new ones;
+- **printed forms are included in the lookup**, with the ASBA form number as their application number.
+
+- **`POST /partner/v1/applications/lookup`**, body `{ ipoSymbol, applicationNumber }` or `{ ipoSymbol, pan }` — one of the two, never both. `@HttpCode(200)`: it is a read, a POST only so the PAN stays out of the URL (a query string lands in the IIS access log; a body does not).
+  - **Online bids** match `Application.applicationNumber` (or `BidApplicant.panHash`), in the key's own mode only. **Printed forms** match `asbaFormNo` (or `partnerPayload.pan`). Every stored print payload carries its PAN trimmed and upper-cased (measured: 5,099 of 5,099), so the exact JSON match also finds the ~1,300 prints whose client profile was deleted in September.
+  - **A bid comes back with**:
+    - the masked applicant;
+    - the `view()` fields;
+    - an allotment block (null for a rejected, failed or cancelled bid);
+    - `history` (status events);
+    - `instructions` (`BidInstruction` with consentRef);
+    - `exchangeRequests` (`BidOperation`: action, state, reference, error, attempts, sentAt);
+    - `webhooks` (`WebhookDelivery`).
+  - **A print comes back with** `printDetailOf()` plus the allotment block.
+  - **At most 100 per answer, online bids first** (a PAN holds at most a few bids). `truncated` says when more matched. One PAN on ARDEE holds 58 SIHL prints, which is why the cap exists.
+- **`@RequireAnyScope('bids:read', 'prints:read')`** is new in `partner-scope.ts`. The guard admits a key with either scope and leaves the key's scopes on `req.partnerScopes`; the service then returns only what each scope opens. `notIncluded` names what was left out and why.
+  - **A key with bids:read is held to the same rules as Get bids** (`assertCaller`: a live key needs live bidding open and an allowlist). When the key can ALSO read prints, a refusal there narrows the answer to prints rather than refusing the call. While `PARTNER_BIDS_LIVE` is off, that is every live key.
+- **`partner-read.util.ts` holds `allotmentResult()`, `maskUpi()` and `last4()`**, with no Prisma import, so a spec can load it. `allotmentForPartner` now uses the same `allotmentResult()`, so the allotment API and the lookup cannot disagree about `rejected` vs `pending`. `PartnerService.ownPrintsWhere` and `printDetailOf` and `PartnerBidsService.view` are public for the lookup.
+- **The call log takes a handler's `@HttpCode`** (`HTTP_CODE_METADATA`) instead of assuming 201 for every POST.
+- **Docs**:
+  - the endpoint sits in the existing "Your records" group, so section numbers on the public page and the PDF do not move. The PDF prints only the Print forms group, so it was not regenerated;
+  - `ApiEndpoint.anyScopes` and `endpointScopes()` in `partnerApiDocs.ts` drive "Needs any one of …" on both docs pages and the docs page's own on/off test;
+  - Try it accepts an any-of scope (`TryDef.scope` may be an array) and prefills the account's latest printed form (`samples.printedFormNo`).
+- **Verified**:
+  - API tests 125/125; both typechecks clean;
+  - a read-only probe against the real database passed 23/23: Prudent's test bid by number and by PAN, SIHL prints by form number and by PAN including a detached one, another partner's number 404, no full PAN in any answer, every validation case;
+  - the startup check mapped the route;
+  - after deploy, the live route answers 401 without a key against a 404 control.
+- **The probe technique, for the next read-only check**: `ts.transpileModule` the changed `.ts` files into `dist/modules/partner/` under `probe-` names, rewrite their relative imports to each other, construct the services by hand (real `PrismaService` + `PiiVaultService`, `{}` for deps the path does not touch) under `tenantContext.run`, then delete the probe files in a `finally`. That uses one extra connection pool, no second API and no scratch build.
+
 ## Open items
+- **PARTNER API — the partner's 2026-12-07 asks**: the application lookup is LIVE. **Next: one modify API** (lots, price, UPI, demat and PAN in one call; it must also start carrying NSE's modify `timestamp`, without which no modify works at the exchange). **Multiple bids (Bid 1–3) are on hold** until the operator has spoken to Sir. See *The application lookup*.
 - **PARTNER API — left from 2026-11-23**: nothing of Sir's two asks. Worth knowing: only SIHL and Prudent Corporate are switched on; a new partner starts OFF and must be switched on in Partner API → API Access before its keys work.
 - **PARTNER BID API — what live bidding still waits on (2026-11-20).** Code for Phases 0–3 is built, deployed and committed; none of the rest is code. **NSE UAT credentials and certification** (the AIRAN FINSTOCKS logins are of unknown environment) · **counsel** on partners distributing through our membership and the prior-instruction duty · **the exchange member's written agreement** · **member logins for the pilot IPO** (JPL and ARDEE name Dam Capital / Axis Capital; only AIRAN FINSTOCKS exists, so `resolveBidRoute` refuses every IPO today). Then: the partner's limits in the panel → a live key with an IP allowlist → `PARTNER_BIDS_LIVE=true`.
   - **Decisions still open**: **Sir — whether to vault the raw PAN and bank account in old print rows** (`Application.partnerPayload` stores them as sent; screens show them masked; parked on the operator's instruction 2026-11-20) · whether a partner's PRINT for a PAN should block that partner's live BID for it (it does today: a print is `submitted` and counts in `assertPanFree`) · the exchange **category codes** for partner and consumer bids, unverified against the NSE spec.

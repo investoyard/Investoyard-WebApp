@@ -1979,7 +1979,7 @@ export interface PartnerDocsContext {
   maxApplicantsPerCall?: number;
   keys?: { live: number; test: number };
   /** real values to prefill Try it with */
-  samples?: { applicationRef: string | null; printedIpoSymbol: string | null; openIpoSymbol: string | null };
+  samples?: { applicationRef: string | null; printedIpoSymbol: string | null; printedFormNo?: string | null; openIpoSymbol: string | null };
 }
 export const fetchPartnerDocsContext = (tenantId?: string) =>
   authed<PartnerDocsContext>(`${API}/admin/partner-api/docs-context${tenantId ? `?tenantId=${encodeURIComponent(tenantId)}` : ''}`, { method: 'GET' });

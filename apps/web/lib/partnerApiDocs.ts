@@ -50,6 +50,8 @@ export interface ApiEndpoint {
   /** with {placeholders} for path parameters */
   path: string;
   scope: PartnerScope;
+  /** set when ANY ONE of these scopes is enough (the application lookup); `scope` is then the first */
+  anyScopes?: PartnerScope[];
   summary: string;
   /** a longer explanation, shown under the summary */
   details?: string[];
@@ -65,11 +67,14 @@ export interface ApiEndpoint {
   tryNote?: string;
 }
 
+/** The scopes that open an endpoint — any one of them is enough. */
+export const endpointScopes = (ep: ApiEndpoint): PartnerScope[] => ep.anyScopes?.length ? ep.anyScopes : [ep.scope];
+
 export interface ApiGroup { id: string; title: string; intro: string }
 
 export const GROUPS: ApiGroup[] = [
   { id: 'print', title: 'Print forms', intro: 'Send your client’s final application details and get the prefilled ASBA form back as a PDF.' },
-  { id: 'records', title: 'Your records', intro: 'The forms you have printed, and the same PDF again with the same form number. Personal details come back masked.' },
+  { id: 'records', title: 'Your records', intro: 'Look up any application by its number or PAN, list the forms you have printed, and get the same PDF again with the same form number. Personal details come back masked.' },
   { id: 'allotment', title: 'Allotment', intro: 'Whether each of your applications was allotted, once the registrar’s file is in.' },
   { id: 'ipos', title: 'IPO data', intro: 'The IPO catalogue our own site shows: dates, price band, lot size, documents, subscription and GMP.' },
   { id: 'bids', title: 'Bids', intro: 'Place, change and track UPI bids for your clients under our exchange membership.' },
@@ -183,6 +188,70 @@ export const ENDPOINTS: ApiEndpoint[] = [
   },
 
   /* ── Your records ────────────────────────────────────────────── */
+  {
+    id: 'application-lookup', group: 'records', title: 'Look up an application', method: 'POST', path: '/partner/v1/applications/lookup',
+    scope: 'bids:read', anyScopes: ['bids:read', 'prints:read'],
+    summary: 'Everything about one application — an online bid or a printed form — by IPO and application number, or by IPO and PAN.',
+    details: [
+      'Send ipoSymbol with either applicationNumber or pan, not both. For an online bid the application number is the one returned when the bid was placed; for a printed form it is the ASBA form number.',
+      'By PAN you get every application of yours for that PAN on the IPO: a public bid, a shareholder or employee bid, and any printed forms. At most 100 are returned, online bids first; truncated says when there were more.',
+      'It is a POST so the PAN travels in the body and never in the URL, where it would be written to server logs. It changes nothing.',
+      'Online bids need the bids:read scope and printed forms prints:read. A key with only one sees only that kind, and notIncluded says what was left out. Online bids come back only in the key’s own mode.',
+    ],
+    bodyFields: [
+      { name: 'ipoSymbol', type: 'string', required: true, description: 'The IPO symbol, any case.' },
+      { name: 'applicationNumber', type: 'string', description: 'The bid’s application number, or the printed form’s ASBA form number. Send this or pan.' },
+      { name: 'pan', type: 'string', description: 'The applicant’s PAN. Send this or applicationNumber.' },
+    ],
+    body: { ipoSymbol: 'ARDEE', applicationNumber: '48313001' },
+    responses: [
+      {
+        status: 200, when: 'Found.', body: {
+          lookupBy: 'applicationNumber', mode: 'live',
+          ipo: { symbol: 'ARDEE', name: 'Ardee Engineering Limited', board: 'mainboard', priceBandMin: 129, priceBandMax: 136, lotSize: 110, openDate: '2026-11-19', closeDate: '2026-11-23', allotmentDate: '2026-11-24', listingDate: '2026-11-26' },
+          total: 1, truncated: false,
+          applications: [{
+            type: 'bid', ...SAMPLE_BID_ROW, mode: 'live', ipoSymbol: 'ARDEE', lots: 2, qty: 220, amount: 29920, amountBlocked: 29920, applicationNumber: '48313001', status: 'allotted',
+            applicant: { fullName: 'Nikita Shah', panMasked: 'CAW****4L', depository: 'CDSL', dpId: null, clientIdMasked: '•••• 4131', upiMasked: 'ni****@okaxis' },
+            allotment: { result: 'allotted', reason: null, allottedLots: 1, allottedShares: 110, allottedAmount: 14960, refundAmount: 14960, recordedAt: '2026-11-24T12:08:25.955Z', registrarFileReceived: true },
+            history: [{ event: 'bid.accepted', status: 'submitted', at: '2026-11-21T08:08:57.000Z' }, { event: 'bid.sent', status: 'mandate_pending', at: '2026-11-21T08:09:02.000Z' }, { event: 'bid.funds_blocked', status: 'upi_blocked', at: '2026-11-21T08:09:31.000Z' }, { event: 'bid.allotment', status: 'allotted', at: '2026-11-24T12:08:25.955Z' }],
+            instructions: [{ action: 'new', consentRef: 'CONSENT-88412', terms: { ipoSymbol: 'ARDEE', category: 'retail', lots: 2, qty: 220, atCutoff: true, price: null, amount: 29920 }, at: '2026-11-21T08:08:57.000Z' }],
+            exchangeRequests: [{ action: 'new', state: 'sent', qty: 220, price: null, atCutoff: true, exchangeReference: '2026112100000122', errorCode: null, reason: null, attempts: 1, queuedAt: '2026-11-21T08:08:57.000Z', sentAt: '2026-11-21T08:09:02.000Z' }],
+            webhooks: [{ event: 'bid.funds_blocked', state: 'delivered', attempts: 1, lastHttpStatus: 200, lastError: null, deliveredAt: '2026-11-21T08:09:32.000Z', createdAt: '2026-11-21T08:09:31.000Z' }],
+          }],
+          notIncluded: [],
+        },
+      },
+      {
+        status: 200, when: 'A printed form (by its ASBA form number).', body: {
+          lookupBy: 'applicationNumber', mode: 'live', ipo: { symbol: 'JPL', '…': '…' }, total: 1, truncated: false,
+          applications: [{
+            type: 'print', applicationNumber: '200600295', applicationRef: '0c8e5a3e-7a41-4f0e-9a2b-1f6d3c9e2b10', batchId: 'b7f1…', formNo: '200600295',
+            ipoSymbol: 'JPL', printedAt: '2026-11-04T06:12:40.000Z', keyId: 'pk_c903ad39c99d', fullName: 'RAVI KUMAR', panMasked: 'ABC****4F',
+            category: 'Retail', lots: 1, shareQty: 12, amount: 13428,
+            applicant: { depository: 'NSDL', dpId: 'IN300123', clientIdMasked: '•••• 5678', bankName: 'HDFC Bank', branchName: 'Fort', bankAccountMasked: '•••• 4567', familyGroup: null },
+            bid: { sharePrice: 1119, shareQty: 12, lots: 1, amount: 13428 },
+            allotment: { result: 'not_allotted', reason: null, allottedLots: 0, allottedShares: 0, allottedAmount: 0, refundAmount: 13428, recordedAt: '2026-11-20T09:39:05.646Z', registrarFileReceived: true },
+          }],
+          notIncluded: ['Online bids: this key does not have the bids:read scope.'],
+        },
+      },
+      { status: 400, when: 'Neither or both of applicationNumber and pan, or a malformed PAN.', body: err(400, 'Bad Request', 'Send applicationNumber or pan, not both.') },
+      { status: 404, when: 'No IPO with that symbol, or no application of yours on it with that number or PAN.', body: err(404, 'Not Found', 'No application of yours on ARDEE with that application number.') },
+    ],
+    responseFields: [
+      { name: 'applications[].type', type: '"bid" | "print"', description: 'An online bid or a printed form.' },
+      { name: 'applications[].applicant', type: 'object', description: 'Name, depository and DP ID; PAN, client ID, UPI and bank account masked.' },
+      { name: 'applications[].allotment', type: 'object', description: 'result: allotted · not_allotted · rejected (with the registrar’s reason) · pending. Null for a bid that was rejected, failed or cancelled.' },
+      { name: 'applications[].history[]', type: 'array', description: 'Bids: every status change, oldest first, named as the matching webhook event.' },
+      { name: 'applications[].instructions[]', type: 'array', description: 'Bids: every instruction you sent (new, modify, cancel, upi) with your consentRef.' },
+      { name: 'applications[].exchangeRequests[]', type: 'array', description: 'Bids: every request we sent to the exchange, with its state (pending · sent · failed), the exchange’s reference and any error.' },
+      { name: 'applications[].webhooks[]', type: 'array', description: 'Bids: the webhooks we sent you for it and whether each was delivered.' },
+      { name: 'truncated', type: 'boolean', description: 'More than 100 applications matched; the oldest 100 are returned.' },
+      { name: 'notIncluded', type: 'array', description: 'What this key could not see, and why.' },
+    ],
+    tryNote: 'Try it shows online bids from TEST mode only, as a test key would see them, plus your printed forms.',
+  },
   {
     id: 'prints', group: 'records', title: 'List your prints', method: 'GET', path: '/partner/v1/prints', scope: 'prints:read',
     summary: 'The forms your account has printed, newest first. Only your own.',

@@ -14,6 +14,7 @@ import {
 import { SuperadminGuard } from '../../common/superadmin.guard';
 import { PartnerService } from './partner.service';
 import { PartnerTryService } from './partner-try.service';
+import { PartnerLookupService } from './partner-lookup.service';
 import { PartnerApiKeyGuard } from './partner.guard';
 import { PartnerScopeGuard } from './partner-scope';
 import { PartnerCallLogInterceptor } from './partner-call-log.interceptor';
@@ -28,6 +29,6 @@ import { PartnerCallLogInterceptor } from './partner-call-log.interceptor';
 @Module({
   imports: [ApplicationsModule, RailModule, JwtModule.register({})],
   controllers: [PartnerAccessAdminController, PartnerController, PartnerKeysAdminController, PartnerReportsAdminController, PartnerWebhookAdminController, PartnerBidLimitsAdminController],
-  providers: [PartnerService, PartnerTryService, PartnerBidsService, PartnerWebhooksService, SuperadminGuard, PartnerApiKeyGuard, PartnerScopeGuard, PartnerCallLogInterceptor, PrismaService, PiiVaultService, JwtAuthGuard, PermissionsGuard],
+  providers: [PartnerService, PartnerTryService, PartnerBidsService, PartnerLookupService, PartnerWebhooksService, SuperadminGuard, PartnerApiKeyGuard, PartnerScopeGuard, PartnerCallLogInterceptor, PrismaService, PiiVaultService, JwtAuthGuard, PermissionsGuard],
 })
 export class PartnerModule {}

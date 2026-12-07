@@ -1,9 +1,10 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, Req, Res, UseGuards, UseInterceptors } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Put, Query, Req, Res, UseGuards, UseInterceptors } from '@nestjs/common';
 import { JwtAuthGuard } from '../../common/jwt-auth.guard';
 import { PermissionsGuard } from '../../common/permissions.guard';
 import { RequireAnyPermission, RequirePermissions } from '../../common/require-permissions.decorator';
 import { PartnerApiKeyGuard } from './partner.guard';
-import { PartnerScopeGuard, RequireScope, partnerClientIp } from './partner-scope';
+import { PartnerScopeGuard, RequireAnyScope, RequireScope, partnerClientIp } from './partner-scope';
+import { PartnerLookupService } from './partner-lookup.service';
 import { PartnerBidsService, type PartnerCtx } from './partner-bids.service';
 import { PartnerWebhooksService } from './partner-webhooks.service';
 import { SuperadminGuard } from '../../common/superadmin.guard';
@@ -11,7 +12,7 @@ import { PartnerService } from './partner.service';
 import { PartnerTryService } from './partner-try.service';
 import {
   CreatePartnerKeyDto, PartnerBidBatchDto, PartnerBidModifyDto, PartnerBidRefDto, PartnerBidUpiDto,
-  PartnerApiAccessDto, PartnerBidLimitsDto, PartnerKeyIpAllowlistDto, PartnerPrintFormsDto, PartnerSimulateDto, PartnerWebhookDto, UpdatePartnerKeyScopesDto,
+  PartnerApiAccessDto, PartnerBidLimitsDto, PartnerKeyIpAllowlistDto, PartnerLookupDto, PartnerPrintFormsDto, PartnerSimulateDto, PartnerWebhookDto, UpdatePartnerKeyScopesDto,
 } from './partner.dto';
 import { PartnerCallLogInterceptor } from './partner-call-log.interceptor';
 
@@ -28,7 +29,11 @@ import { PartnerCallLogInterceptor } from './partner-call-log.interceptor';
 @UseGuards(PartnerApiKeyGuard, PartnerScopeGuard)
 @UseInterceptors(PartnerCallLogInterceptor)
 export class PartnerController {
-  constructor(private readonly partner: PartnerService, private readonly bids: PartnerBidsService) {}
+  constructor(
+    private readonly partner: PartnerService,
+    private readonly bids: PartnerBidsService,
+    private readonly lookupSvc: PartnerLookupService,
+  ) {}
 
   /**
    * POST /partner/v1/print-forms — store the partner's FINAL application data
@@ -78,6 +83,18 @@ export class PartnerController {
       ipoSymbol: q.ipoSymbol, ref: q.ref,
       page: q.page ? Number(q.page) : undefined, per: q.per ? Number(q.per) : undefined,
     });
+  }
+
+  /**
+   * POST /partner/v1/applications/lookup — one application, online bid or
+   * printed form, by ipoSymbol + applicationNumber or ipoSymbol + pan. A read,
+   * so it answers 200; a POST only to keep the PAN out of the URL.
+   */
+  @Post('applications/lookup')
+  @HttpCode(200)
+  @RequireAnyScope('bids:read', 'prints:read')
+  lookupApplication(@Req() req: any, @Body() dto: PartnerLookupDto) {
+    return this.lookupSvc.lookup(this.ctx(req), req.partnerKeyIps ?? [], req.partnerScopes ?? [], dto);
   }
 
   /* ── Bids (Phase 2, 2026-11-20) ───────────────────────────────────────────

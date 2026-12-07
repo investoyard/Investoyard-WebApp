@@ -32,6 +32,16 @@ export const REQUIRE_SCOPE_KEY = 'partner:scope';
 /** Attach a required scope to a controller method. */
 export const RequireScope = (scope: PartnerScope) => SetMetadata(REQUIRE_SCOPE_KEY, scope);
 
+export const REQUIRE_ANY_SCOPE_KEY = 'partner:scope-any';
+
+/**
+ * The endpoint needs ANY ONE of these scopes (2026-12-07, the application
+ * lookup: it returns online bids to a key that may read bids and printed forms
+ * to a key that may read prints). The service filters what it returns by the
+ * key's scopes, which the guard leaves on `req.partnerScopes`.
+ */
+export const RequireAnyScope = (...scopes: PartnerScope[]) => SetMetadata(REQUIRE_ANY_SCOPE_KEY, scopes);
+
 /**
  * The scopes a tenant may use — empty when its API switch is off.
  *
@@ -71,8 +81,11 @@ export class PartnerScopeGuard implements CanActivate {
   constructor(private readonly reflector: Reflector, private readonly prisma: PrismaService) {}
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
-    const required = this.reflector.get<PartnerScope>(REQUIRE_SCOPE_KEY, ctx.getHandler());
-    if (!required) return true;   // unscoped endpoint (shouldn't happen for partner routes, but harmless)
+    const one = this.reflector.get<PartnerScope>(REQUIRE_SCOPE_KEY, ctx.getHandler());
+    const any = this.reflector.get<PartnerScope[]>(REQUIRE_ANY_SCOPE_KEY, ctx.getHandler());
+    const accepted: PartnerScope[] = one ? [one] : (any ?? []);
+    if (!accepted.length) return true;   // unscoped endpoint (shouldn't happen for partner routes, but harmless)
+    const required = accepted.join('" or "');
 
     const req = ctx.switchToHttp().getRequest();
     const tenant = req.partnerTenant as { id: string; slug: string; parentId?: string | null } | undefined;
@@ -88,10 +101,10 @@ export class PartnerScopeGuard implements CanActivate {
     const tenantScopes: string[] = req.partnerTenantScopes ?? await resolveTenantScopes(this.prisma, tenant.id);
     const scopes = effectiveKeyScopes(tenantScopes, req.partnerKeyScopes);
     req.partnerScopes = scopes;
-    if ((scopes as string[]).includes(required)) return true;
+    if (accepted.some((s) => (scopes as string[]).includes(s))) return true;
 
     // Which side said no decides what the partner can do about it.
-    const message = tenantScopes.includes(required)
+    const message = accepted.some((s) => tenantScopes.includes(s))
       ? `This API key is not allowed to call this endpoint (it needs the "${required}" scope). ` +
         `Use a key that has it, or ask for this key's scopes to be changed.`
       : `This endpoint requires the "${required}" scope. Your account does not have it enabled — ` +

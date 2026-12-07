@@ -358,7 +358,8 @@ export class PartnerBidsService {
 
   /* ── read ──────────────────────────────────────────────────────────── */
 
-  private view(a: any) {
+  /** One bid as every partner read returns it. Public for the application lookup. */
+  view(a: any) {
     const lot = a.ipo?.lotSize ?? 0;
     const recorded = !!a.allottedAt;
     return {
