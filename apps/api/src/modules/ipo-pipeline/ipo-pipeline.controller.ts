@@ -27,7 +27,7 @@ export class PipelineAttachAllDto {
 }
 
 export class PipelineRunDto {
-  @IsIn(['lists', 'status', 'backfill', 'sme']) kind!: RunKind;
+  @IsIn(['lists', 'status', 'backfill', 'sme', 'yearly']) kind!: RunKind;
 }
 
 /** GET /ipo-pipeline — public: companies in SEBI's (mainboard) and NSE Emerge's (SME) draft-offer process, with the regulator's own links. */
@@ -59,7 +59,7 @@ export class IpoPipelineAdminController {
   @Get()
   @RequirePermissions('ipos.view')
   list(@Query() q: any) {
-    return this.svc.adminList({ status: q.status, q: q.q, review: q.review, hidden: q.hidden, board: q.board });
+    return this.svc.adminList({ status: q.status, q: q.q, review: q.review, hidden: q.hidden, board: q.board, year: q.year, page: q.page, per: q.per });
   }
 
   @Get('detail')

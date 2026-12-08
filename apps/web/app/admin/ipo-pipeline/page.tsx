@@ -14,11 +14,15 @@ import { operatorCan } from '@/lib/operator';
 import { NoAccess } from '@/components/AdminUI';
 import { PageHead } from '@/components/ui/Form';
 import { Loader } from '@/components/ui/Loader';
+import { Modal } from '@/components/ui/Modal';
+import { Pager } from '@/components/ui/Pagination';
 import { useToast } from '@/components/ui/Toast';
 import * as api from '@/lib/tenants-admin';
 import { DOC_LABEL, PIPELINE_STATUS, pipelineDate, pipelineStatus, type PipelineStatus } from '@/lib/pipeline';
 
-const RUN_LABEL: Record<string, string> = { 'drhp-list': 'DRHP list', 'rhp-list': 'RHP list', status: 'Status report', backfill: 'History load', 'sme-list': 'NSE SME list' };
+const RUN_LABEL: Record<string, string> = { 'drhp-list': 'DRHP list', 'rhp-list': 'RHP list', status: 'Status report', backfill: 'History load', 'sme-list': 'NSE SME list', yearly: 'SEBI yearly files', 'yearly-file': 'SEBI yearly file' };
+/** The run kinds that make up "fetch health": the latest of each must have succeeded. */
+const HEALTH_KINDS: [string, string[]][] = [['SEBI lists', ['drhp-list', 'rhp-list', 'backfill']], ['SEBI status report', ['status']], ['NSE SME list', ['sme-list']], ['SEBI yearly files', ['yearly']]];
 const when = (d?: string | null) => (d ? new Date(d).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—');
 
 export default function IpoPipelineAdmin() {
@@ -32,17 +36,28 @@ export default function IpoPipelineAdmin() {
   const [q, setQ] = useState('');
   const [review, setReview] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
+  /* '' = the server's default, the current year */
+  const [year, setYear] = useState('');
+  const [page, setPage] = useState(1);
+  const [per, setPer] = useState(50);
+  const [showLog, setShowLog] = useState(false);
 
   const load = useCallback(async () => {
     try {
       setErr(null);
-      setData(await api.fetchPipelineAdmin({ ...(status ? { status } : {}), ...(board ? { board } : {}), ...(q.trim() ? { q: q.trim() } : {}), ...(review ? { review: '1' } : {}) }));
+      setData(await api.fetchPipelineAdmin({
+        ...(status ? { status } : {}), ...(board ? { board } : {}), ...(q.trim() ? { q: q.trim() } : {}), ...(review ? { review: '1' } : {}),
+        ...(year ? { year } : {}), page: String(page), per: String(per),
+      }));
     } catch (e: any) { setErr(e.message); }
-  }, [status, board, q, review]);
+  }, [status, board, q, review, year, page, per]);
+
+  // A new filter starts again at page 1.
+  useEffect(() => { setPage(1); }, [status, board, q, review, year, per]);
 
   useEffect(() => { const t = setTimeout(load, 250); return () => clearTimeout(t); }, [load]);
 
-  const run = async (kind: 'lists' | 'status' | 'backfill' | 'sme') => {
+  const run = async (kind: 'lists' | 'status' | 'backfill' | 'sme' | 'yearly') => {
     try {
       const r = await api.runPipeline(kind);
       toast.push(r.started ? 'Fetch started — it runs in the background. Refresh in a minute.' : (r.reason ?? 'Not started.'), r.started ? 'ok' : 'err');
@@ -53,6 +68,10 @@ export default function IpoPipelineAdmin() {
 
   const counts: Record<string, number> = data?.counts ?? {};
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
+  const runs: any[] = data?.runs ?? [];
+  const health = HEALTH_KINDS.map(([label, kinds]) => ({ label, run: runs.find((r) => kinds.includes(r.kind)) }));
+  const failing = health.filter((h) => h.run && h.run.finishedAt && !h.run.ok);
+  const lastFetch = runs.find((r) => r.finishedAt)?.finishedAt;
 
   return (
     <div>
@@ -64,40 +83,61 @@ export default function IpoPipelineAdmin() {
       {err && <div className="banner bad" style={{ marginBottom: 12 }}><span>{err}</span></div>}
 
       <div className="card" style={{ marginBottom: 16 }}>
-        <div className="card-head">
-          <h3>Fetch health</h3>
+        <div className="card-head" style={{ flexWrap: 'wrap', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <h3>Fetch health</h3>
+            {!data ? null : failing.length
+              ? <span className="st bad">{failing.length === 1 ? `${failing[0].label} failed` : `${failing.length} fetches failed`}</span>
+              : <span className="st ok">All OK{lastFetch ? ` · last fetch ${when(lastFetch)}` : ''}</span>}
+            <button className="btn btn-secondary btn-sm" onClick={() => setShowLog(true)} disabled={!data}>View log</button>
+          </div>
           {canManage && (
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <button className="btn btn-secondary btn-sm" onClick={() => run('lists')} disabled={data?.busy}>Fetch lists now</button>
               <button className="btn btn-secondary btn-sm" onClick={() => run('status')} disabled={data?.busy}>Check status report</button>
               <button className="btn btn-secondary btn-sm" onClick={() => run('sme')} disabled={data?.busy}>Fetch NSE SME now</button>
+              <button className="btn btn-secondary btn-sm" onClick={() => run('yearly')} disabled={data?.busy} title="SEBI's yearly outcome files: approval dates and lead managers for past years">Read SEBI yearly files</button>
             </div>
           )}
         </div>
-        <div style={{ overflowX: 'auto' }}>
-          <table className="table">
-            <thead><tr><th>Run</th><th>Started</th><th>Result</th><th>Read</th><th>Added</th><th>Changed</th><th>Note</th></tr></thead>
-            <tbody>
-              {(data?.runs ?? []).slice(0, 8).map((r: any) => (
-                <tr key={r.id}>
-                  <td>{RUN_LABEL[r.kind] ?? r.kind}{r.asOn ? <span className="muted"> · as on {pipelineDate(r.asOn)}</span> : null}</td>
-                  <td>{when(r.startedAt)}</td>
-                  <td>{!r.finishedAt ? <span className="st mut">Running</span> : r.ok ? <span className="st ok">OK</span> : <span className="st bad">Failed</span>}</td>
-                  <td className="mono">{r.rows}</td>
-                  <td className="mono">{r.added}</td>
-                  <td className="mono">{r.changed}</td>
-                  <td style={{ maxWidth: 420, whiteSpace: 'normal', fontSize: 12.5 }}>{r.error ?? (Array.isArray(r.problems) ? r.problems.join(' ') : '')}</td>
-                </tr>
-              ))}
-              {data && !data.runs?.length && <tr><td colSpan={7} className="muted">No fetch has run yet. The first one starts two minutes after the API starts.</td></tr>}
-            </tbody>
-          </table>
-        </div>
       </div>
+
+      {showLog && (
+        <Modal title="Fetch log" sub="The latest 40 fetches, newest first" wide onClose={() => setShowLog(false)}>
+          <div style={{ overflowX: 'auto' }}>
+            <table className="table">
+              <thead><tr><th>Run</th><th>Started</th><th>Result</th><th>Read</th><th>Added</th><th>Changed</th><th>Note</th></tr></thead>
+              <tbody>
+                {runs.map((r: any) => (
+                  <tr key={r.id}>
+                    <td>{RUN_LABEL[r.kind] ?? r.kind}{r.asOn ? <span className="muted"> · {/^\d{4}-\d{4}$/.test(r.asOn) ? `FY ${r.asOn}` : `as on ${pipelineDate(r.asOn)}`}</span> : null}</td>
+                    <td>{when(r.startedAt)}</td>
+                    <td>{!r.finishedAt ? <span className="st mut">Running</span> : r.ok ? <span className="st ok">OK</span> : <span className="st bad">Failed</span>}</td>
+                    <td className="mono">{r.rows}</td>
+                    <td className="mono">{r.added}</td>
+                    <td className="mono">{r.changed}</td>
+                    <td style={{ maxWidth: 420, whiteSpace: 'normal', fontSize: 12.5 }}>{r.error ?? (Array.isArray(r.problems) ? r.problems.join(' ') : '')}</td>
+                  </tr>
+                ))}
+                {!runs.length && <tr><td colSpan={7} className="muted">No fetch has run yet. The first one starts two minutes after the API starts.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </Modal>
+      )}
 
       {canManage && <BulkAttach onDone={load} />}
 
       <div className="filter-row" style={{ alignItems: 'flex-end', flexWrap: 'wrap' }}>
+        <div className="field" style={{ minWidth: 140 }}>
+          <label title="The year of a company's latest activity: DRHP, approval, RHP or a status update">Year</label>
+          <select className="input" value={year || data?.year || ''} onChange={(e) => setYear(e.target.value)}>
+            {(data?.years ?? []).map((y: any) => (
+              <option key={y.year} value={y.year}>{y.year === 'none' ? 'No date' : y.year} ({y.count})</option>
+            ))}
+            <option value="all">All years</option>
+          </select>
+        </div>
         <div className="field" style={{ minWidth: 220 }}>
           <label>Status</label>
           <select className="input" value={status} onChange={(e) => setStatus(e.target.value)}>
@@ -128,7 +168,7 @@ export default function IpoPipelineAdmin() {
       </div>
 
       <div className="card">
-        <div className="card-head"><h3>Companies</h3><span className="count-badge">{data?.rows?.length ?? 0}</span></div>
+        <div className="card-head"><h3>Companies</h3><span className="count-badge">{data?.total ?? 0}</span></div>
         {!data ? <Loader /> : (
           <div style={{ overflowX: 'auto' }}>
             <table className="table">
@@ -141,6 +181,13 @@ export default function IpoPipelineAdmin() {
               </tbody>
             </table>
           </div>
+        )}
+        {data && data.total > 0 && (
+          <Pager
+            page={data.page} pages={data.pages} per={data.per} total={data.total}
+            from={(data.page - 1) * data.per + 1} to={Math.min(data.page * data.per, data.total)}
+            onPage={(p) => { setPage(p); setOpen(null); }} onPer={(n) => setPer(n)}
+          />
         )}
       </div>
     </div>
@@ -164,7 +211,11 @@ function PipelineRowView({ r, open, onToggle, canManage, onSaved }: { r: any; op
         <td><span className={`ppl-chip t-${st.tone}`}>{st.label}</span></td>
         <td>{pipelineDate(r.statusOn)}</td>
         <td>{pipelineDate(r.drhpFiledOn)}</td>
-        <td>{pipelineDate(r.approvedOn)}</td>
+        <td>{r.approvedOn
+          ? pipelineDate(r.approvedOn)
+          : r.status === 'rhp_filed'
+          ? <span className="muted" title="An RHP is filed only after approval. The approval date is not on record yet — SEBI publishes past approvals in its yearly file.">Yes · date n/a</span>
+          : '—'}</td>
         <td>{pipelineDate(r.rhpFiledOn)}</td>
         <td style={{ whiteSpace: 'normal', maxWidth: 220, fontSize: 12.5 }}>{r.leadManager ?? '—'}</td>
         <td>{r.ipoSymbol ? <a href={`/admin/catalog/view?symbol=${r.ipoSymbol}`} onClick={(e) => e.stopPropagation()}>{r.ipoSymbol}</a> : <span className="muted">—</span>}</td>

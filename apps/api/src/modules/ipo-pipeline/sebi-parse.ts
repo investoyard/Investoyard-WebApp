@@ -306,6 +306,80 @@ function columnsOf(header: PdfItem[]): { bounds: number[] } | null {
   return { bounds: [mid(sno!, name!), mid(name!, lm!), mid(lm!, type!), mid(type!, recv!), mid(recv!, last)] };
 }
 
+/* ── SEBI's yearly outcome file ─────────────────────────────────────────── */
+
+/**
+ * SEBI's archive (Filings → Processing Status → Archives) publishes, once a
+ * financial year has ended, ONE file listing every draft offer document SEBI
+ * finished with that year: issuer, coordinating lead manager, issue type, the
+ * day SEBI received the draft, the outcome (Observation Issued / Issue
+ * Returned / Issue Withdrawn) and the outcome's DATE. The weekly report only
+ * carries that week's outcomes, so this is the only source for approval dates
+ * before we started reading the weekly reports (2026-12-07). The current
+ * financial year is not in it until SEBI publishes it, around July.
+ *
+ * Read the same way as the weekly report: rows anchored by serial numbers,
+ * columns from each page's own header, a name wrapping above and below its row.
+ */
+export interface SebiYearlyRow {
+  serial: number;
+  company: string;
+  leadManager: string;
+  issueType: string;
+  receivedOn: string | null;
+  status: 'approved' | 'withdrawn' | 'returned';
+  outcomeOn: string | null;
+}
+
+/** "16-12-2024" → "2024-12-16". */
+function dmyDate(v: string): string | null {
+  const m = /(\d{1,2})-(\d{1,2})-(\d{4})/.exec(v);
+  return m ? iso(Number(m[3]), Number(m[2]), Number(m[1])) : null;
+}
+
+export function parseSebiYearly(items: PdfItem[]): { rows: SebiYearlyRow[]; problems: string[] } {
+  const problems: string[] = [];
+  const rows: SebiYearlyRow[] = [];
+  const pages = [...new Set(items.map((i) => i.p))].sort((a, b) => a - b);
+  for (const p of pages) {
+    const pageItems = items.filter((i) => i.p === p);
+    const sno = pageItems.find((i) => i.s.trim() === 'S.No');
+    if (!sno) { problems.push(`Page ${p}: no table header.`); continue; }
+    const header = pageItems.filter((h) => Math.abs(h.y - sno.y) <= 14);
+    const x = (re: RegExp) => header.find((h) => re.test(h.s.trim()))?.x;
+    const starts = [sno.x, x(/^Issuer Company/), x(/^Coordinating LM/), x(/^Type of Issue/), x(/^(Draft OD|Receipt Date)/), x(/^Status/), x(/^(Observation|Return|Withdrawal)/)];
+    if (starts.some((v) => v == null)) { problems.push(`Page ${p}: the table header could not be read.`); continue; }
+    // The HEADINGS are centred but the TEXT is left-aligned well to their left
+    // (the issuer name starts at x 84 under a heading starting at 118), so a
+    // midpoint between heading starts falls inside a column. A column starts 30%
+    // of the way from the previous heading — measured to fit every column of
+    // both yearly files; the row-numbering and unreadable-row checks below
+    // catch a layout change.
+    const bounds = starts.slice(1).map((s, i) => (starts[i] as number) + 0.3 * ((s as number) - (starts[i] as number)));
+    const top = Math.min(...header.map((h) => h.y)) - 0.5;
+    const region = pageItems.filter((i) => i.y < top);
+    const anchors = region.filter((i) => i.x < bounds[0] && /^\d+$/.test(i.s.trim())).sort((a, b) => b.y - a.y);
+    for (let ai = 0; ai < anchors.length; ai++) {
+      const a = anchors[ai];
+      const bandTop = ai === 0 ? top : (anchors[ai - 1].y + a.y) / 2;
+      const bandBottom = ai === anchors.length - 1 ? -Infinity : (a.y + anchors[ai + 1].y) / 2;
+      const cells: PdfItem[][] = [[], [], [], [], [], []];
+      for (const it of region) {
+        if (it === a || it.y >= bandTop || it.y <= bandBottom || it.x < bounds[0]) continue;
+        const c = bounds.findIndex((b, bi) => it.x >= b && (bi === bounds.length - 1 || it.x < bounds[bi + 1]));
+        if (c >= 0) cells[c].push(it);
+      }
+      const [company, leadManager, issueType, received, status, outcome] = cells.map(join);
+      const st = /withdrawn/i.test(status) ? 'withdrawn' : /returned/i.test(status) ? 'returned' : /observation/i.test(status) ? 'approved' : null;
+      if (!company || !st) { problems.push(`Page ${p} row ${a.s.trim()}: could not be read ("${company}", "${status}").`); continue; }
+      rows.push({ serial: Number(a.s.trim()), company, leadManager, issueType, receivedOn: dmyDate(received), status: st, outcomeOn: dmyDate(outcome) });
+    }
+  }
+  rows.forEach((r, i) => { if (r.serial !== i + 1) problems.push(`Expected row ${i + 1}, found ${r.serial}.`); });
+  if (!rows.length) problems.push('No rows were read.');
+  return { rows, problems };
+}
+
 /* ── Matching names across sources ────────────────────────────────────── */
 
 /**

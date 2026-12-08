@@ -1,4 +1,4 @@
-import type { FilingKind, SebiFiling, SebiReviewStatus, SebiStatusRow } from './sebi-parse';
+import type { FilingKind, SebiFiling, SebiReviewStatus, SebiStatusRow, SebiYearlyRow } from './sebi-parse';
 
 /**
  * How a SEBI filing or a status-report row changes a company's pipeline record
@@ -38,7 +38,7 @@ export interface PipelineFields {
 export interface PipelineEventInput {
   status: PipelineStatus;
   on: string | null;
-  source: 'sebi-list' | 'sebi-status' | 'nse-sme' | 'admin';
+  source: 'sebi-list' | 'sebi-status' | 'sebi-yearly' | 'nse-sme' | 'admin';
   reportAsOn?: string | null;
   detail?: Record<string, unknown>;
 }
@@ -124,6 +124,35 @@ export function applyStatusRow(current: PipelineFields | null, row: SebiStatusRo
     rec.status = target;
     rec.statusOn = on;
     event = { status: target, on, source: 'sebi-status', reportAsOn: asOn, detail: { section: row.section } };
+  }
+  return { next: rec, event };
+}
+
+/**
+ * A row of SEBI's yearly outcome file (2026-12-08) — HISTORY, so it only fills
+ * gaps: the outcome date, lead manager, issue type and receipt date where we
+ * hold none. It changes the status in ONE case: a company still at
+ * `drhp_filed` (never seen in a weekly report) that SEBI in fact approved,
+ * returned or withdrew. A newer state — an RHP, a weekly-report stage — is
+ * never overridden, and an outcome OLDER than the draft we hold belongs to an
+ * earlier attempt and is ignored.
+ */
+export function applyYearlyRow(current: PipelineFields, row: SebiYearlyRow): RuleResult {
+  const rec: PipelineFields = { ...current };
+  const out = row.outcomeOn;
+  // An outcome before the draft we hold is about an earlier attempt.
+  if (out && rec.drhpFiledOn && out < rec.drhpFiledOn) return { next: rec, event: null };
+  rec.leadManager = rec.leadManager || row.leadManager || null;
+  rec.issueType = rec.issueType || row.issueType || null;
+  rec.receivedOn = rec.receivedOn ?? row.receivedOn;
+  if (row.status === 'approved' && !rec.approvedOn) rec.approvedOn = out;
+  if (row.status === 'withdrawn' && !rec.withdrawnOn) rec.withdrawnOn = out;
+  if (row.status === 'returned' && !rec.returnedOn) rec.returnedOn = out;
+  let event: PipelineEventInput | null = null;
+  if (rec.status === 'drhp_filed') {
+    rec.status = row.status;
+    rec.statusOn = out;
+    event = { status: row.status, on: out, source: 'sebi-yearly', detail: { leadManager: row.leadManager } };
   }
   return { next: rec, event };
 }

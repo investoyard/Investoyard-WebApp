@@ -2027,5 +2027,5 @@ export const attachPipelineDocs = (id: string, types: string[]) =>
 /** Bulk attach for every linked IPO. `dryRun: true` only counts; nothing is replaced either way. */
 export const attachAllPipelineDocs = (dryRun: boolean) =>
   authed<{ ipos: number; documents: number; byType: Record<string, number>; dryRun: boolean }>(`${API}/admin/ipo-pipeline/attach-all`, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ dryRun }) });
-export const runPipeline = (kind: 'lists' | 'status' | 'backfill' | 'sme') =>
+export const runPipeline = (kind: 'lists' | 'status' | 'backfill' | 'sme' | 'yearly') =>
   authed<{ started: boolean; reason?: string }>(`${API}/admin/ipo-pipeline/run`, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ kind }) });

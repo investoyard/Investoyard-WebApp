@@ -3,10 +3,10 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { tenantContext } from '../../common/tenant-context';
 import { AlertsService } from '../alerts/alerts.service';
 import {
-  companyKey, isSebiBlockPage, parseSebiDetail, parseSebiList, parseSebiStatus, sebiListTotal,
+  companyKey, isSebiBlockPage, parseSebiDetail, parseSebiList, parseSebiStatus, parseSebiYearly, sebiListTotal,
   type SebiFiling,
 } from './sebi-parse';
-import { applyFiling, applyStatusRow, nearKeys, PIPELINE_STATUSES, type PipelineEventInput, type PipelineFields } from './pipeline-rules';
+import { applyFiling, applyStatusRow, applyYearlyRow, nearKeys, PIPELINE_STATUSES, type PipelineEventInput, type PipelineFields } from './pipeline-rules';
 import { pdfItems } from './pdf-items';
 import { applyNseSme, groupNseSme, nseRangeDate, type NseOfferDocRow } from './nse-sme';
 import { attachPlan } from './attach-plan';
@@ -49,12 +49,13 @@ const TICK_MS = 30 * 60_000;
 const LIST_EVERY_MS = 3 * 3600_000;
 const STATUS_EVERY_MS = 20 * 3600_000;
 /** detail pages read per run for filings still missing their PDF link */
-const DETAILS_PER_RUN = 30;
+const DETAILS_PER_RUN = 120;
+const YEARLY_EVERY_MS = 7 * 86400_000;
 const BACKFILL_DAYS = 730;
 const MAX_PDF_BYTES = 25 * 1024 * 1024;
 const ALERT_KEY = 'pipeline:sebi';
 
-export type RunKind = 'lists' | 'status' | 'backfill' | 'sme';
+export type RunKind = 'lists' | 'status' | 'backfill' | 'sme' | 'yearly';
 
 class SebiBlocked extends Error {
   constructor() { super('SEBI’s firewall answered "Unauthorized Request Blocked" — the run stopped and will try again later.'); }
@@ -123,6 +124,8 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
     if (!status || Date.now() - new Date(status.startedAt).getTime() > STATUS_EVERY_MS) await this.run('status');
     const sme = await this.lastRun(['sme-list']);
     if (!sme || Date.now() - new Date(sme.startedAt).getTime() > LIST_EVERY_MS) await this.run('sme');
+    const yearly = await this.lastRun(['yearly']);
+    if (!yearly || Date.now() - new Date(yearly.startedAt).getTime() > YEARLY_EVERY_MS) await this.run('yearly');
   }
 
   /** One run, never two at once. Used by the timer and by the admin's "Run now". */
@@ -132,6 +135,7 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
     try {
       if (kind === 'status') await this.runStatus();
       else if (kind === 'sme') await this.runSme();
+      else if (kind === 'yearly') await this.runYearly();
       else await this.runLists(kind === 'backfill' ? BACKFILL_DAYS : 0);
       return { started: true };
     } finally {
@@ -355,6 +359,72 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
     } catch (e: any) {
       failed = e.message;
       await this.finishRun(run.id, { ok: false, error: e.message });
+    }
+    await this.report(failed);
+  }
+
+  /* ── SEBI's yearly outcome files ─────────────────────────────────────── */
+
+  /**
+   * Read SEBI's yearly outcome files (Processing Status → Archives) that have
+   * not been read yet — each one is a run row with its `sourceUrl`, so a file
+   * is read once. Only the last two financial years: the pipeline holds two
+   * years of filings. HISTORY: it fills gaps (approval dates, lead managers)
+   * through `applyYearlyRow`, creates no companies and sends no email.
+   */
+  private async runYearly() {
+    const run = await this.startRun('yearly');
+    let failed: string | null = null;
+    let rowsRead = 0, changed = 0, unmatched = 0;
+    const read: string[] = [];
+    try {
+      const listing = await this.getText(STATUS_LIST_URL);
+      const am = /href=['"]([^'"]*processing-status\/[^'"]*archives_[^'"]*)['"]/i.exec(listing);
+      if (!am) throw new Error('The processing-status archive link was not found on SEBI’s page.');
+      const archiveUrl = am[1].startsWith('http') ? am[1] : `${SEBI}${am[1]}`;
+      const archive = await this.getText(archiveUrl, { referer: STATUS_LIST_URL });
+      // Two financial years back: the pipeline holds two years of filings, and
+      // SEBI's FY 2023-24 file uses an older layout this parser does not read.
+      const minYear = Number(istToday().slice(0, 4)) - 2;
+      const files = [...archive.matchAll(/href=['"]([^'"]+\.pdf)['"]/gi)]
+        .map((m) => m[1].replace(/ /g, '%20'))
+        .map((u) => ({ url: u.startsWith('http') ? u : `${SEBI}${u}`, fy: /April(?:%20|\s)*(\d{4})(?:%20|\s)*-(?:%20|\s)*March(?:%20|\s)*(\d{4})/i.exec(decodeURIComponent(u).replace(/\s+/g, ' ')) }))
+        .filter((f) => f.fy && Number(f.fy[1]) >= minYear);
+      if (!files.length) throw new Error('No yearly outcome file was found on SEBI’s archive page.');
+      const keys = await this.allKeys();
+      for (const f of files) {
+        const seen = await tenantContext.runUnscoped(() => this.db().ipoPipelineRun.findFirst({ where: { kind: 'yearly-file', ok: true, sourceUrl: f.url } }));
+        if (seen) continue;
+        const fileRun = await this.startRun('yearly-file');
+        const res = await this.get(f.url, { referer: archiveUrl });
+        const buf = Buffer.from(await res.arrayBuffer());
+        if (buf.length > MAX_PDF_BYTES) throw new Error(`A yearly file is ${buf.length} bytes — larger than expected.`);
+        const parsed = parseSebiYearly(await pdfItems(buf));
+        if (parsed.problems.length) {
+          // Not applied: a misread row would put a wrong approval date in public.
+          await this.finishRun(fileRun.id, { ok: false, sourceUrl: f.url, problems: parsed.problems, error: `Could not be read cleanly (${parsed.problems.length} problem(s)).` });
+          throw new Error(`SEBI's yearly file April ${f.fy![1]} – March ${f.fy![2]} could not be read cleanly: ${parsed.problems.slice(0, 3).join(' ')}`);
+        }
+        let fileChanged = 0, fileUnmatched = 0;
+        for (const row of parsed.rows) {
+          const key = companyKey(row.company);
+          await tenantContext.runUnscoped(async () => {
+            const existing = await this.db().ipoPipeline.findUnique({ where: byKey('mainboard', key) });
+            // Companies outside our window are not created: this file is history.
+            if (!existing) { fileUnmatched++; return; }
+            const { next, event } = applyYearlyRow(existing, row);
+            const r = await this.saveRecord(existing, key, next, event, keys);
+            if (r.changed) fileChanged++;
+          });
+        }
+        rowsRead += parsed.rows.length; changed += fileChanged; unmatched += fileUnmatched;
+        await this.finishRun(fileRun.id, { ok: true, rows: parsed.rows.length, changed: fileChanged, sourceUrl: f.url, asOn: `${f.fy![1]}-${f.fy![2]}`, note: `${fileUnmatched} companies not in the pipeline` });
+        read.push(`${f.fy![1]}-${f.fy![2]}`);
+      }
+      await this.finishRun(run.id, { ok: true, rows: rowsRead, changed, note: read.length ? `read ${read.join(', ')}; ${unmatched} outside the pipeline` : 'no new yearly file' });
+    } catch (e: any) {
+      failed = e.message;
+      await this.finishRun(run.id, { ok: false, rows: rowsRead, changed, error: e.message });
     }
     await this.report(failed);
   }
@@ -632,30 +702,61 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** GET /admin/ipo-pipeline — everything, with the review queue and fetch health. */
-  async adminList(q: { status?: string; q?: string; review?: string; hidden?: string; board?: string }) {
+  /**
+   * GET /admin/ipo-pipeline — one PAGE of companies (operator ask, 2026-12-08:
+   * year-wise, current year by default, paged), the year list, status counts
+   * for the chosen year and board, the review count and the fetch log.
+   *
+   * The year is a company's LATEST ACTIVITY (DRHP, approval, RHP, an outcome,
+   * a status update), so a company that filed last year and filed its RHP this
+   * month is under this year. Filtered after one light read: the table holds
+   * well under a few thousand rows, and the page's documents are loaded only
+   * for the rows on it.
+   */
+  async adminList(q: { status?: string; q?: string; review?: string; hidden?: string; board?: string; year?: string; page?: string; per?: string }) {
+    const PER = [10, 25, 50, 100].includes(Number(q.per)) ? Number(q.per) : 50;
     const where: any = {};
     if (q.board === 'mainboard' || q.board === 'sme') where.board = q.board;
-    if (q.status) where.status = String(q.status);
     if (q.review === '1') where.reviewReason = { not: null };
     if (q.hidden === '1') where.hidden = true;
     if (q.q) where.company = { contains: String(q.q).trim(), mode: 'insensitive' };
-    const rows: any[] = await tenantContext.runUnscoped(() => this.db().ipoPipeline.findMany({
-      where, orderBy: [{ updatedAt: 'desc' }], take: 2000,
-      include: { documents: { orderBy: { filedOn: 'desc' } }, _count: { select: { events: true } } },
+    const light: any[] = await tenantContext.runUnscoped(() => this.db().ipoPipeline.findMany({
+      where, orderBy: [{ updatedAt: 'desc' }],
+      select: { id: true, status: true, drhpFiledOn: true, approvedOn: true, rhpFiledOn: true, withdrawnOn: true, returnedOn: true, statusOn: true, lastCommunicationOn: true, receivedOn: true },
     }));
+    const yearOf = (r: any) => ([r.drhpFiledOn, r.approvedOn, r.rhpFiledOn, r.withdrawnOn, r.returnedOn, r.statusOn, r.lastCommunicationOn, r.receivedOn]
+      .filter(Boolean).sort().pop() ?? '').slice(0, 4) || 'none';
+    const years: Record<string, number> = {};
+    for (const r of light) years[yearOf(r)] = (years[yearOf(r)] ?? 0) + 1;
+    const year = q.year === 'all' ? 'all' : /^\d{4}$|^none$/.test(String(q.year ?? '')) ? String(q.year) : istToday().slice(0, 4);
+    const inYear = year === 'all' ? light : light.filter((r) => yearOf(r) === year);
+    const counts: Record<string, number> = {};
+    for (const r of inYear) counts[r.status] = (counts[r.status] ?? 0) + 1;
+    const matching = q.status ? inYear.filter((r) => r.status === String(q.status)) : inYear;
+    const total = matching.length;
+    const pages = Math.max(1, Math.ceil(total / PER));
+    const page = Math.min(Math.max(1, Number(q.page) || 1), pages);
+    const ids = matching.slice((page - 1) * PER, page * PER).map((r) => r.id);
+    const rows: any[] = ids.length ? await tenantContext.runUnscoped(() => this.db().ipoPipeline.findMany({
+      where: { id: { in: ids } },
+      include: { documents: { orderBy: { filedOn: 'desc' } }, _count: { select: { events: true } } },
+    })) : [];
+    rows.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
     const symbols = await this.ipoSymbols(rows.map((r) => r.ipoId).filter(Boolean));
-    const [all, runs, asOn] = await Promise.all([
-      tenantContext.runUnscoped(() => this.db().ipoPipeline.groupBy({ by: ['status'], _count: true })),
-      tenantContext.runUnscoped(() => this.db().ipoPipelineRun.findMany({ orderBy: { startedAt: 'desc' }, take: 12 })),
+    const [runs, asOn, review] = await Promise.all([
+      tenantContext.runUnscoped(() => this.db().ipoPipelineRun.findMany({ orderBy: { startedAt: 'desc' }, take: 40 })),
       this.latestAsOn(),
+      tenantContext.runUnscoped(() => this.db().ipoPipeline.count({ where: { reviewReason: { not: null } } })),
     ]);
-    const review = await tenantContext.runUnscoped(() => this.db().ipoPipeline.count({ where: { reviewReason: { not: null } } }));
     return {
       asOn,
       busy: this.busy,
-      counts: Object.fromEntries((all as any[]).map((g) => [g.status, g._count])),
+      year,
+      years: Object.entries(years).sort((a, b) => b[0].localeCompare(a[0])).map(([y, n]) => ({ year: y, count: n })),
+      counts,
       review,
       runs,
+      total, page, pages, per: PER,
       rows: rows.map((r) => ({ ...r, ipoSymbol: r.ipoId ? symbols.get(r.ipoId) ?? null : null, inLatestReport: !!asOn && r.statusAsOn === asOn })),
     };
   }
