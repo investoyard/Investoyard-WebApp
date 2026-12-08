@@ -722,10 +722,15 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
     if (q.q) where.company = { contains: String(q.q).trim(), mode: 'insensitive' };
     const light: any[] = await tenantContext.runUnscoped(() => this.db().ipoPipeline.findMany({
       where, orderBy: [{ updatedAt: 'desc' }],
-      select: { id: true, status: true, drhpFiledOn: true, approvedOn: true, rhpFiledOn: true, withdrawnOn: true, returnedOn: true, statusOn: true, lastCommunicationOn: true, receivedOn: true },
+      select: { id: true, company: true, status: true, drhpFiledOn: true, approvedOn: true, rhpFiledOn: true, withdrawnOn: true, returnedOn: true, statusOn: true, lastCommunicationOn: true, receivedOn: true },
     }));
-    const yearOf = (r: any) => ([r.drhpFiledOn, r.approvedOn, r.rhpFiledOn, r.withdrawnOn, r.returnedOn, r.statusOn, r.lastCommunicationOn, r.receivedOn]
-      .filter(Boolean).sort().pop() ?? '').slice(0, 4) || 'none';
+    const lastActivity = (r: any): string => [r.drhpFiledOn, r.approvedOn, r.rhpFiledOn, r.withdrawnOn, r.returnedOn, r.statusOn, r.lastCommunicationOn, r.receivedOn]
+      .filter(Boolean).sort().pop() ?? '';
+    const yearOf = (r: any) => lastActivity(r).slice(0, 4) || 'none';
+    /* Newest activity first, by the regulator's dates — NOT `updatedAt`, which a
+       bulk run (the yearly import touched 266 records at once) reshuffles into
+       an order that says nothing about the companies. */
+    light.sort((a, b) => lastActivity(b).localeCompare(lastActivity(a)) || String(a.company).localeCompare(String(b.company)));
     const years: Record<string, number> = {};
     for (const r of light) years[yearOf(r)] = (years[yearOf(r)] ?? 0) + 1;
     const year = q.year === 'all' ? 'all' : /^\d{4}$|^none$/.test(String(q.year ?? '')) ? String(q.year) : istToday().slice(0, 4);
