@@ -913,6 +913,23 @@ cd apps/mobile && npx tsc --noEmit                 # mobile typecheck
 - Admin: board filter, a board tag on every row, "Fetch NSE SME now", runs listed as "NSE SME list". The public page has an All boards / Mainboard / SME filter.
 - **First read, measured 2026-12-08: 309 SME companies** — 37 under NSE review, 54 approved, 16 drafts with no status, 25 withdrawn, 3 returned, 174 with an RHP or prospectus (132 already opened by NSE's dates).
 
+### Journey to listing on the IPO page (2026-12-08)
+- **A panel on a linked IPO's detail page, just above Key dates**: DRHP filed → SEBI or NSE approval → RHP filed → Issue opens (`components/PipelineJourney.tsx`). **It stops at "Issue opens" on purpose**: from the open date on, the Key dates panel below already says it.
+- **No new API endpoint.** The detail page reuses `getPipeline()` — the same `/ipo-pipeline` list the pipeline page bakes. It is ~820 KB, under Next's 2 MB fetch-cache ceiling, so the build fetches it once and every IPO page reads it from the cache. A record is matched to its page by `ipoSymbol`. **Watch the size**: past 2 MB the cache stops holding it and every one of ~2,700 IPO pages re-fetches it at build time. The `/ipos/live` fallback passes no journey and shows no panel.
+- **It cannot use the shared `timelineStates()`**, which stops at the first step with no date and calls every later step upcoming. An undated approval (NSE never publishes one; older mainboard approvals predate our first SEBI report) then made a 2024 listing read "Today". A step is done when its date has come, when the status says so, or when a LATER step is done (an RHP is never filed before approval). An undated done step reads **"Date not on record"**.
+- **The RHP step shows the RHP document's own date.** A book-built SME issue files its RHP before the open and its final prospectus after the close.
+  - The NSE reader now keeps the **earliest** RHP-or-prospectus date after the latest draft, not the latest. Rerunning it corrected 150 records.
+  - **Two NSE rows can share the latest draft date**, one with a status word and one without (Aarish Outdoors). Taking whichever NSE listed last flipped the status between fetches; the row with a status word now wins.
+- **NSE'S SME ANSWER IS NOT STABLE BETWEEN REQUESTS, and a blank is treated as missing data, never as a change** (found 2026-12-08 by rerunning the fetch twice). The same draft came back "Under Process" in one answer and with no status word in the next (Aarish Outdoors), and a company's newer draft was in one answer and missing from the next (Eco Fuel Systems, Oct 2025). Each rerun flipped both records. `applyNseSme` now follows the rule `keepKnownFigures` follows for an empty exchange read:
+  - a blank status on the SAME draft keeps the status we hold;
+  - the draft date never moves backwards (NSE left out the newer draft);
+  - `rhp_filed` is never undone by a missing RHP row;
+  - a held open date survives a blank, unless a newer draft makes it an earlier attempt's.
+  - A newer draft, an RHP or a status word still moves a record forward. 5 tests.
+  - **The cost**: a status NSE genuinely clears to blank would never be shown. No such case is known.
+- **Measured at launch: 399 IPO pages carry the panel** (204 mainboard, 195 SME). Checked on ACOL (SME, opens tomorrow, no RHP yet), SFML (SME, listed 2024) and ATOMBERG (mainboard, opens in 3 days), at phone width too.
+- **Running one fetch by hand, between scheduled runs**: a throwaway script in `apps/api/dist` that builds `IpoPipelineService(new PrismaService(), { open() {}, resolve() {} })` with `PIPELINE_FETCH_DISABLED=true` and calls `run('sme')` (or `'lists'` / `'status'`). It uses one connection pool, and the live process keeps owning the alerts. Delete the script afterwards.
+
 ### Not done yet
 - **BSE SME**: BSE's API refuses this server (403).
 - The journey timeline on a linked IPO's detail page.
@@ -922,7 +939,7 @@ cd apps/mobile && npx tsc --noEmit                 # mobile typecheck
 
 ## Open items
 - **PARTNER API — the partner's 2026-12-07 asks**: the application lookup and the one-call modify (lots, price, UPI, demat, PAN, name; NSE timestamp now kept and sent back) are LIVE. **Multiple bids (Bid 1–3) are on hold** until the operator has spoken to Sir. See *The application lookup* and *One modify for lots, price, UPI, demat, PAN and name*.
-- **IPO PIPELINE**: Mainboard (SEBI) and SME (NSE Emerge) are live. Not done: BSE SME (blocked), the journey timeline on a linked IPO page, attaching DRHP/RHP to a catalogue IPO on the operator's click, an approval email, a mobile tile.
+- **IPO PIPELINE**: Mainboard (SEBI) and SME (NSE Emerge) are live. Not done: BSE SME (blocked), attaching DRHP/RHP to a catalogue IPO on the operator's click, an approval email, a mobile tile.
 - **PARTNER API — left from 2026-11-23**: nothing of Sir's two asks. Worth knowing: only SIHL and Prudent Corporate are switched on; a new partner starts OFF and must be switched on in Partner API → API Access before its keys work.
 - **PARTNER BID API — what live bidding still waits on (2026-11-20).** Code for Phases 0–3 is built, deployed and committed; none of the rest is code. **NSE UAT credentials and certification** (the AIRAN FINSTOCKS logins are of unknown environment) · **counsel** on partners distributing through our membership and the prior-instruction duty · **the exchange member's written agreement** · **member logins for the pilot IPO** (JPL and ARDEE name Dam Capital / Axis Capital; only AIRAN FINSTOCKS exists, so `resolveBidRoute` refuses every IPO today). Then: the partner's limits in the panel → a live key with an IP allowlist → `PARTNER_BIDS_LIVE=true`.
   - **Decisions still open**: **Sir — whether to vault the raw PAN and bank account in old print rows** (`Application.partnerPayload` stores them as sent; screens show them masked; parked on the operator's instruction 2026-11-20) · whether a partner's PRINT for a PAN should block that partner's live BID for it (it does today: a print is `submitted` and counts in `assertPanFree`) · the exchange **category codes** for partner and consumer bids, unverified against the NSE spec.

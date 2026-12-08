@@ -1,5 +1,7 @@
 import type { Metadata } from 'next';
-import { getIpoDetail } from '@/lib/api';
+import { getIpoDetail, getPipeline } from '@/lib/api';
+import { PipelineJourney } from '@/components/PipelineJourney';
+import type { PipelineRow } from '@/lib/pipeline';
 import { inr, priceBand, closesInLabel } from '@/lib/format';
 import { ApplyPanel, ApplyBar } from '@/components/IpoActions';
 import { IpoLogo } from '@/components/IpoLogo';
@@ -24,20 +26,23 @@ export function detailAlternates(symbol: string, lang: Lang): Metadata['alternat
 
 /** Locale-parameterized detail view — rendered at /ipos/[symbol] (en) and /[lang]/ipos/[symbol]. */
 export async function IpoDetailView({ lang, symbol }: { lang: Lang; symbol: string }) {
-  const ipo = await getIpoDetail(symbol);
+  const [ipo, pipeline] = await Promise.all([getIpoDetail(symbol), getPipeline()]);
   if (!ipo) {
     const tr0 = makeT(lang);
     const home0 = lang === 'en' ? '/' : `/${lang}/`;
     return <p className="muted">{tr0('detail.notFound')} <a className="linklike" href={home0}>← All IPOs</a></p>;
   }
-  return <IpoDetailBody lang={lang} ipo={ipo} />;
+  /* The pipeline list is one cached build-time request shared by every page;
+     a record links to its IPO by symbol once the IPO is in the catalogue. */
+  const journey = pipeline.rows.find((r) => r.ipoSymbol && r.ipoSymbol.toUpperCase() === String(ipo.symbol).toUpperCase()) ?? null;
+  return <IpoDetailBody lang={lang} ipo={ipo} journey={journey} />;
 }
 
 /**
  * Pure presentational body — shared by the build-time page above and the client-side
  * fallback route (/ipos/live) that serves IPOs added AFTER the last static build.
  */
-export function IpoDetailBody({ lang, ipo }: { lang: Lang; ipo: NonNullable<Awaited<ReturnType<typeof getIpoDetail>>> }) {
+export function IpoDetailBody({ lang, ipo, journey }: { lang: Lang; ipo: NonNullable<Awaited<ReturnType<typeof getIpoDetail>>>; journey?: PipelineRow | null }) {
   const tr = makeT(lang);
   const q = lang === 'en' ? '' : `?lang=${lang}`; // app-page links keep the query form
   const home = lang === 'en' ? '/' : `/${lang}/`;
@@ -142,6 +147,8 @@ export function IpoDetailBody({ lang, ipo }: { lang: Lang; ipo: NonNullable<Awai
                 </div>
               );
             })()}
+
+            {journey && <PipelineJourney row={journey} openDate={ipo.openDate} />}
 
             <div className="panel" style={{ marginTop: 18 }}>
               <h3>{tr('detail.keyDates')}</h3>

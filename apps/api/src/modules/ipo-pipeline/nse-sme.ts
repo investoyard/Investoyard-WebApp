@@ -54,7 +54,9 @@ export interface NseSmeCompany {
   drhpFiledOn: string | null;
   /** the latest draft's status, in our vocabulary; null when NSE gives none */
   draftStatus: PipelineStatus | null;
-  /** the RHP or final prospectus, if filed on or after the latest draft */
+  /** the EARLIEST RHP or prospectus on or after the latest draft — a book-built
+   *  SME issue files its RHP before the open and its final prospectus after the
+   *  close, and the step that matters is the first one */
   rhpFiledOn: string | null;
   issueOpenDate: string | null;
   issueCloseDate: string | null;
@@ -89,6 +91,7 @@ const link = (v: string | null | undefined) => {
   return /^https:\/\//i.test(s) ? s : null;
 };
 const later = (a: string | null, b: string | null) => (a && b ? (a > b ? a : b) : a ?? b);
+const earlier = (a: string | null, b: string | null) => (a && b ? (a < b ? a : b) : a ?? b);
 
 /** "NSE's date range" is DD-MM-YYYY. */
 export function nseRangeDate(d: Date): string {
@@ -113,7 +116,12 @@ export function groupNseSme(rows: NseOfferDocRow[]): { companies: NseSmeCompany[
     const company = String(byNewest[0].company ?? '').replace(/\s+/g, ' ').trim();
 
     const drafts = g.filter((r) => nseDate(r.drhpDate)).sort((a, b) => nseDate(a.drhpDate)!.localeCompare(nseDate(b.drhpDate)!));
-    const latest = drafts.at(-1) ?? null;
+    // Two rows can carry the SAME latest draft date (Aarish Outdoors does), one
+    // with a status word and one without. Taking whichever NSE lists last made
+    // the status flip between fetches; a row that says something wins.
+    const lastDay = drafts.length ? nseDate(drafts.at(-1)!.drhpDate) : null;
+    const sameDay = drafts.filter((r) => nseDate(r.drhpDate) === lastDay);
+    const latest = sameDay.find((r) => String(r.drhpStatus ?? '').trim()) ?? sameDay.at(-1) ?? null;
     const drhpFiledOn = latest ? nseDate(latest.drhpDate) : null;
     let draftStatus: PipelineStatus | null = null;
     if (latest) {
@@ -140,7 +148,7 @@ export function groupNseSme(rows: NseOfferDocRow[]): { companies: NseSmeCompany[
       // An RHP or prospectus counts only if it is not older than the latest
       // draft: one belonging to a withdrawn earlier attempt says nothing about
       // the current one.
-      for (const day of [rh, fp]) if (day && (!drhpFiledOn || day >= drhpFiledOn)) rhpFiledOn = later(rhpFiledOn, day);
+      for (const day of [rh, fp]) if (day && (!drhpFiledOn || day >= drhpFiledOn)) rhpFiledOn = earlier(rhpFiledOn, day);
       issueOpenDate = later(issueOpenDate, nseDate(r.issue_open_date));
       issueCloseDate = later(issueCloseDate, nseDate(r.issue_close_date));
     }
@@ -173,13 +181,28 @@ export interface NseSmeResult {
  * approval, withdrawal or return is left undated; after that, a change is dated
  * `today` — the day we first saw it, at most one fetch interval late.
  */
-export function applyNseSme(current: PipelineFields | null, c: NseSmeCompany, today: string, firstLoad: boolean): NseSmeResult {
+export function applyNseSme(current: (PipelineFields & { issueOpenDate?: string | null }) | null, c: NseSmeCompany, today: string, firstLoad: boolean): NseSmeResult {
   const rec: PipelineFields = { ...(current ?? emptyPipeline(c.company)) };
   rec.company = c.company;
+
+  /* NSE'S ANSWER IS NOT STABLE BETWEEN REQUESTS (measured 2026-12-08): the
+     same draft came back "Under Process" in one fetch and with no status word
+     in the next, and a company's newer draft was simply missing from one answer
+     and present in the one before. So a blank or missing answer is MISSING
+     DATA, never a change — the rule the subscription poller follows for an
+     empty exchange read (`keepKnownFigures`). Moving forward (a newer draft, an
+     RHP, a status word) is always applied; nothing moves backwards on a blank. */
+  const olderDraft = !!(current?.drhpFiledOn && c.drhpFiledOn && c.drhpFiledOn < current.drhpFiledOn);
+  const sameDraft = !!(current?.drhpFiledOn && c.drhpFiledOn === current.drhpFiledOn);
+  if (current && !c.rhpFiledOn && (olderDraft || (current.status === 'rhp_filed' && !(c.drhpFiledOn && current.drhpFiledOn && c.drhpFiledOn > current.drhpFiledOn)))) {
+    // NSE left out the newer draft, or the RHP row: keep what we hold.
+    return { next: rec, issueOpenDate: c.issueOpenDate ?? current.issueOpenDate ?? null, event: null };
+  }
   rec.drhpFiledOn = c.drhpFiledOn ?? rec.drhpFiledOn;
   rec.rhpFiledOn = c.rhpFiledOn ?? rec.rhpFiledOn;
+  const blankOnKnown = !!current && !c.rhpFiledOn && c.draftStatus == null && sameDraft && current.status !== 'drhp_filed';
 
-  const target: PipelineStatus = c.rhpFiledOn ? 'rhp_filed' : c.draftStatus ?? 'drhp_filed';
+  const target: PipelineStatus = c.rhpFiledOn ? 'rhp_filed' : blankOnKnown ? (current!.status as PipelineStatus) : c.draftStatus ?? 'drhp_filed';
   const changed = !current || current.status !== target;
   let on: string | null;
   if (target === 'rhp_filed') on = c.rhpFiledOn;
@@ -198,5 +221,7 @@ export function applyNseSme(current: PipelineFields | null, c: NseSmeCompany, to
   const event: PipelineEventInput | null = changed
     ? { status: target, on, source: 'nse-sme', detail: { drhpFiledOn: c.drhpFiledOn, rhpFiledOn: c.rhpFiledOn, firstLoad } }
     : null;
-  return { next: rec, issueOpenDate: c.issueOpenDate, event };
+  // A held open date survives a blank — unless a newer draft makes it an earlier attempt's.
+  const heldOpen = current?.issueOpenDate && (!rec.drhpFiledOn || current.issueOpenDate >= rec.drhpFiledOn) ? current.issueOpenDate : null;
+  return { next: rec, issueOpenDate: c.issueOpenDate ?? heldOpen, event };
 }

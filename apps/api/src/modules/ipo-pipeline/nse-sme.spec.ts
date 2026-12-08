@@ -52,7 +52,8 @@ describe('groupNseSme on the real feed', () => {
 
   it('merges a separate RHP / prospectus row into its company, case aside', () => {
     const a = find('anawil wire and engineering');
-    expect(a.rhpFiledOn).toBe('2026-08-06');
+    // RHP 28 Jul before the open, final prospectus 6 Aug after it: the RHP counts.
+    expect(a.rhpFiledOn).toBe('2026-07-28');
     expect(a.docs.map((d) => d.kind).sort()).toEqual(['drhp', 'drhp', 'prospectus', 'rhp']);
     expect(a.issueOpenDate).toBe('2026-08-03');
   });
@@ -85,6 +86,12 @@ describe('groupNseSme rules', () => {
     expect(c.issueOpenDate).toBeNull();
     expect(c.draftStatus).toBe('under_review');
   });
+  it('two rows on the same draft day: the one with a status word wins, in either order', () => {
+    const withWord = { company: 'Aarish Outdoors Limited', drhpDate: '23-Jul-2026', drhpStatus: 'Under Process', drhpAttach: 'https://x/a.zip' };
+    const without = { company: 'Aarish Outdoors Limited', drhpDate: '23-Jul-2026', drhpStatus: null, drhpAttach: 'https://x/b.zip' };
+    expect(groupNseSme([withWord, without]).companies[0].draftStatus).toBe('under_review');
+    expect(groupNseSme([without, withWord]).companies[0].draftStatus).toBe('under_review');
+  });
   it('reports an unknown status word instead of guessing', () => {
     const r = groupNseSme([{ company: 'Acme Limited', drhpDate: '10-Jan-2026', drhpStatus: 'Kept in abeyance' }]);
     expect(r.problems).toHaveLength(1);
@@ -98,7 +105,7 @@ describe('applyNseSme', () => {
   it('an RHP or prospectus makes it rhp_filed, dated by the filing', () => {
     const r = applyNseSme(null, find('anawil wire and engineering'), today, true);
     expect(r.next.status).toBe('rhp_filed');
-    expect(r.next.statusOn).toBe('2026-08-06');
+    expect(r.next.statusOn).toBe('2026-07-28');
     expect(r.issueOpenDate).toBe('2026-08-03');
     expect(r.event?.source).toBe('nse-sme');
   });
@@ -137,5 +144,49 @@ describe('applyNseSme', () => {
 
   it('a draft with no status is drhp_filed', () => {
     expect(applyNseSme(null, find('conceptia technologies'), today, true).next.status).toBe('drhp_filed');
+  });
+});
+
+/* NSE's answer changes between requests (2026-12-08): the same draft "Under
+   Process" in one fetch and blank in the next; a newer draft present in one
+   answer and missing from the next. A blank or missing answer must not move a
+   record backwards. */
+describe('applyNseSme when NSE answers incompletely', () => {
+  const today = '2026-12-08';
+  const company = (o: Partial<ReturnType<typeof groupNseSme>['companies'][number]>) => ({
+    key: 'aarish outdoors', company: 'Aarish Outdoors Limited', drhpFiledOn: '2026-07-23', draftStatus: null,
+    rhpFiledOn: null, issueOpenDate: null, issueCloseDate: null, docs: [], ...o,
+  });
+  const held = (o: Record<string, unknown>) => ({ ...emptyPipeline('Aarish Outdoors Limited'), drhpFiledOn: '2026-07-23', ...o });
+
+  it('a blank status on the same draft keeps the status we hold', () => {
+    const r = applyNseSme(held({ status: 'under_review', statusOn: '2026-07-23' }), company({}), today, false);
+    expect(r.next.status).toBe('under_review');
+    expect(r.event).toBeNull();
+  });
+
+  it('a newer draft missing from the answer does not take the record back to an older one', () => {
+    const r = applyNseSme(held({ status: 'drhp_filed', drhpFiledOn: '2025-10-01' }), company({ drhpFiledOn: '2025-02-25', draftStatus: 'withdrawn' }), today, false);
+    expect(r.next.status).toBe('drhp_filed');
+    expect(r.next.drhpFiledOn).toBe('2025-10-01');
+    expect(r.event).toBeNull();
+  });
+
+  it('a missing RHP row does not undo rhp_filed', () => {
+    const r = applyNseSme(held({ status: 'rhp_filed', rhpFiledOn: '2026-08-01', issueOpenDate: '2026-08-05' }), company({ draftStatus: 'approved' }), today, false);
+    expect(r.next.status).toBe('rhp_filed');
+    expect(r.issueOpenDate).toBe('2026-08-05');
+    expect(r.event).toBeNull();
+  });
+
+  it('still moves forward: a status word, a newer draft, an RHP', () => {
+    expect(applyNseSme(held({ status: 'drhp_filed' }), company({ draftStatus: 'under_review' }), today, false).next.status).toBe('under_review');
+    expect(applyNseSme(held({ status: 'withdrawn' }), company({ drhpFiledOn: '2026-11-01', draftStatus: null }), today, false).next.drhpFiledOn).toBe('2026-11-01');
+    expect(applyNseSme(held({ status: 'approved' }), company({ rhpFiledOn: '2026-09-01' }), today, false).next.status).toBe('rhp_filed');
+  });
+
+  it('keeps a held open date when NSE leaves it out, but not one older than a newer draft', () => {
+    expect(applyNseSme(held({ status: 'approved', issueOpenDate: '2026-12-09' }), company({ draftStatus: 'approved' }), today, false).issueOpenDate).toBe('2026-12-09');
+    expect(applyNseSme(held({ status: 'withdrawn', issueOpenDate: '2025-03-01' }), company({ drhpFiledOn: '2026-11-01' }), today, false).issueOpenDate).toBeNull();
   });
 });
