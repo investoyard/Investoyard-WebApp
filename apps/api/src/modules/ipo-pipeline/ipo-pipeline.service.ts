@@ -9,6 +9,7 @@ import {
 import { applyFiling, applyStatusRow, nearKeys, PIPELINE_STATUSES, type PipelineEventInput, type PipelineFields } from './pipeline-rules';
 import { pdfItems } from './pdf-items';
 import { applyNseSme, groupNseSme, nseRangeDate, type NseOfferDocRow } from './nse-sme';
+import { attachPlan } from './attach-plan';
 import { istToday } from '@investoyard/shared-types';
 
 /**
@@ -587,7 +588,40 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
     }));
     if (!r) throw new NotFoundException('No such pipeline record.');
     const symbols = await this.ipoSymbols(r.ipoId ? [r.ipoId] : []);
-    return { ...r, ipoSymbol: r.ipoId ? symbols.get(r.ipoId) ?? null : null };
+    const plan = r.ipoId ? attachPlan(r.documents, await this.ipoDocs(r.ipoId)) : [];
+    return { ...r, ipoSymbol: r.ipoId ? symbols.get(r.ipoId) ?? null : null, attachPlan: plan };
+  }
+
+  private async ipoDocs(ipoId: string): Promise<{ type: string; url: string }[]> {
+    return tenantContext.runUnscoped(() => this.prisma.ipoDocument.findMany({ where: { ipoId }, select: { type: true, url: true } }));
+  }
+
+  /**
+   * POST /admin/ipo-pipeline/attach — copy the pipeline's newest DRHP / RHP /
+   * prospectus links onto the linked catalogue IPO. Only what `attachPlan`
+   * calls `new` is written: nothing the IPO already holds is replaced.
+   * `types` narrows it to the ones the operator ticked.
+   */
+  async attachDocuments(actorId: string, dto: { id: string; types?: string[] }) {
+    const r: any = await tenantContext.runUnscoped(() => this.db().ipoPipeline.findUnique({
+      where: { id: String(dto.id ?? '') },
+      include: { documents: true },
+    }));
+    if (!r) throw new NotFoundException('No such pipeline record.');
+    if (!r.ipoId) throw new BadRequestException('Link this company to a catalogue IPO first.');
+    const wanted = dto.types?.length ? new Set(dto.types.map((t) => String(t).toLowerCase())) : null;
+    const plan = attachPlan(r.documents, await this.ipoDocs(r.ipoId)).filter((p) => p.state === 'new' && (!wanted || wanted.has(p.type.toLowerCase())));
+    if (!plan.length) throw new BadRequestException('Nothing new to attach — the IPO already has these documents.');
+    await tenantContext.runUnscoped(() => this.prisma.ipoDocument.createMany({
+      data: plan.map((p) => ({ ipoId: r.ipoId, type: p.type, url: p.url })),
+    }));
+    await this.prisma.auditLog.create({
+      data: {
+        action: 'ipo-pipeline.attach', actorId, targetType: 'ipo', targetId: r.ipoId, targetLabel: r.company,
+        detail: { pipelineId: r.id, attached: plan.map((p) => ({ type: p.type, url: p.url, filedOn: p.filedOn })) } as any,
+      },
+    }).catch(() => { /* best-effort */ });
+    return { attached: plan.map((p) => p.type), detail: await this.adminDetail(r.id) };
   }
 
   /** PATCH /admin/ipo-pipeline/update — link to a catalogue IPO, hide, correct the board, note, clear the review flag. */

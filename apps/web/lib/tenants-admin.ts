@@ -2021,5 +2021,8 @@ export const fetchPipelineDetail = (id: string) =>
   authed<any>(`${API}/admin/ipo-pipeline/detail?id=${encodeURIComponent(id)}`, { method: 'GET' });
 export const updatePipeline = (body: { id: string; ipoSymbol?: string | null; hidden?: boolean; board?: string; note?: string | null; clearReview?: boolean }) =>
   authed<any>(`${API}/admin/ipo-pipeline/update`, { method: 'PATCH', headers: JSON_HEADERS, body: JSON.stringify(body) });
+/** Copy the pipeline's newest DRHP / RHP / prospectus onto the linked catalogue IPO. Never replaces what the IPO already has. */
+export const attachPipelineDocs = (id: string, types: string[]) =>
+  authed<{ attached: string[]; detail: any }>(`${API}/admin/ipo-pipeline/attach`, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ id, types }) });
 export const runPipeline = (kind: 'lists' | 'status' | 'backfill' | 'sme') =>
   authed<{ started: boolean; reason?: string }>(`${API}/admin/ipo-pipeline/run`, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ kind }) });

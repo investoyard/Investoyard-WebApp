@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
-import { IsBoolean, IsIn, IsOptional, IsString } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsOptional, IsString } from 'class-validator';
 import { JwtAuthGuard } from '../../common/jwt-auth.guard';
 import { PermissionsGuard } from '../../common/permissions.guard';
 import { RequirePermissions } from '../../common/require-permissions.decorator';
@@ -13,6 +13,12 @@ export class PipelineUpdateDto {
   @IsOptional() @IsIn(['mainboard', 'sme']) board?: string;
   @IsOptional() @IsString() note?: string | null;
   @IsOptional() @IsBoolean() clearReview?: boolean;
+}
+
+/** Attach the pipeline's newest DRHP / RHP / prospectus to the linked IPO; `types` narrows it. */
+export class PipelineAttachDto {
+  @IsString() id!: string;
+  @IsOptional() @IsArray() @ArrayMaxSize(3) @IsIn(['DRHP', 'RHP', 'Prospectus'], { each: true }) types?: string[];
 }
 
 export class PipelineRunDto {
@@ -61,6 +67,12 @@ export class IpoPipelineAdminController {
   @RequirePermissions('ipos.manage')
   update(@Req() req: any, @Body() dto: PipelineUpdateDto) {
     return this.svc.adminUpdate(req.user?.sub, dto);
+  }
+
+  @Post('attach')
+  @RequirePermissions('ipos.manage')
+  attach(@Req() req: any, @Body() dto: PipelineAttachDto) {
+    return this.svc.attachDocuments(req.user?.sub, dto);
   }
 
   @Post('run')

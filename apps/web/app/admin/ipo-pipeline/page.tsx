@@ -200,6 +200,17 @@ function PipelineDetail({ id, canManage, onSaved }: { id: string; canManage: boo
   return (
     <div style={{ display: 'grid', gap: 14, padding: '8px 4px', whiteSpace: 'normal' }}>
       {d.reviewReason && <div className="banner warn"><span>{d.reviewReason}</span></div>}
+      {canManage && d.ipoSymbol && (d.attachPlan?.length ?? 0) > 0 && (
+        <AttachDocs plan={d.attachPlan} symbol={d.ipoSymbol} onAttach={async (types) => {
+          setBusy(true);
+          try {
+            const r = await api.attachPipelineDocs(id, types);
+            setD(r.detail);
+            toast.push(`Attached ${r.attached.join(', ')} to ${d.ipoSymbol}. It shows on the public IPO page after the next site rebuild (tonight).`, 'ok');
+            onSaved();
+          } catch (e: any) { toast.push(e.message, 'err'); } finally { setBusy(false); }
+        }} busy={busy} />
+      )}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 14 }}>
         <div>
           <h4 style={{ margin: '0 0 6px' }}>{d.board === 'sme' ? 'NSE documents' : 'SEBI documents'}</h4>
@@ -247,6 +258,44 @@ function PipelineDetail({ id, canManage, onSaved }: { id: string; canManage: boo
           {d.reviewReason && <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => save({ clearReview: true }, 'Review cleared.')}>Mark reviewed</button>}
         </div>
       )}
+    </div>
+  );
+}
+
+const ATTACH_NOTE: Record<string, string> = {
+  'has-link': 'Already attached',
+  'has-type': 'IPO already has one — left alone (change it on the IPO form)',
+};
+
+/**
+ * The pipeline's newest DRHP / RHP / prospectus, and what attaching them would
+ * do to the linked catalogue IPO. Only the ones marked "new" can be ticked:
+ * nothing the IPO already holds is replaced from here.
+ */
+function AttachDocs({ plan, symbol, onAttach, busy }: { plan: any[]; symbol: string; onAttach: (types: string[]) => void; busy: boolean }) {
+  const fresh = plan.filter((p) => p.state === 'new').map((p) => p.type as string);
+  const [picked, setPicked] = useState<string[]>(fresh);
+  useEffect(() => { setPicked(plan.filter((p) => p.state === 'new').map((p) => p.type)); }, [plan]);
+  const toggle = (t: string) => setPicked((x) => (x.includes(t) ? x.filter((y) => y !== t) : [...x, t]));
+  return (
+    <div className="panel" style={{ padding: 14 }}>
+      <h4 style={{ margin: '0 0 8px' }}>Attach documents to {symbol}</h4>
+      <div style={{ display: 'grid', gap: 6, fontSize: 13 }}>
+        {plan.map((p) => (
+          <label key={p.type} style={{ display: 'flex', gap: 8, alignItems: 'center', opacity: p.state === 'new' ? 1 : 0.7 }}>
+            <input type="checkbox" disabled={p.state !== 'new' || busy} checked={p.state === 'new' && picked.includes(p.type)} onChange={() => toggle(p.type)} />
+            <b style={{ minWidth: 78 }}>{p.type}</b>
+            <span className="muted">{pipelineDate(p.filedOn)}</span>
+            <a href={p.url} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}>Open ↗</a>
+            {p.state !== 'new' && <span className="st mut">{ATTACH_NOTE[p.state]}</span>}
+          </label>
+        ))}
+      </div>
+      {fresh.length > 0 ? (
+        <button className="btn btn-primary btn-sm" style={{ marginTop: 10 }} disabled={busy || !picked.length} onClick={() => onAttach(picked)}>
+          Attach {picked.length ? picked.join(', ') : 'nothing'} to {symbol}
+        </button>
+      ) : <p className="muted" style={{ fontSize: 12.5, margin: '8px 0 0' }}>Nothing new to attach — {symbol} already has these.</p>}
     </div>
   );
 }

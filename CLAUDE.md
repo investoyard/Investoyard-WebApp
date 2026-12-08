@@ -930,6 +930,17 @@ cd apps/mobile && npx tsc --noEmit                 # mobile typecheck
 - **Measured at launch: 399 IPO pages carry the panel** (204 mainboard, 195 SME). Checked on ACOL (SME, opens tomorrow, no RHP yet), SFML (SME, listed 2024) and ATOMBERG (mainboard, opens in 3 days), at phone width too.
 - **Running one fetch by hand, between scheduled runs**: a throwaway script in `apps/api/dist` that builds `IpoPipelineService(new PrismaService(), { open() {}, resolve() {} })` with `PIPELINE_FETCH_DISABLED=true` and calls `run('sme')` (or `'lists'` / `'status'`). It uses one connection pool, and the live process keeps owning the alerts. Delete the script afterwards.
 
+### Attaching pipeline documents to a catalogue IPO (2026-12-08)
+- **Admin → IPO Pipeline → a linked company → "Attach documents to <SYMBOL>"** copies the pipeline's newest DRHP (or UDRHP), RHP and prospectus links onto the IPO's own documents (`IpoDocument`), as types `DRHP` / `RHP` / `Prospectus` — the IPO form's own spelling. Operator's click only, as decided on 2026-12-07; nothing is attached automatically. Route `POST /admin/ipo-pipeline/attach` (`ipos.manage`), audited as `ipo-pipeline.attach`.
+- **`attachPlan()` in `attach-plan.ts` (6 tests) decides, and `adminDetail` returns it as `attachPlan`**, so the screen shows exactly what the click will do:
+  - only the NEWEST of each kind (a refiled company carries its withdrawn draft too);
+  - a link the IPO already holds → `has-link`, skipped (case and trailing slash ignored);
+  - a TYPE the IPO already holds → `has-type`, **left alone, never replaced** — the operator may have entered a better copy. It can be changed on the IPO form.
+  - SEBI's PDF when the detail page gave one, else SEBI's filing page; NSE's documents are the zip itself.
+- **The public IPO page shows an attached document only after the next site rebuild** (nightly, or a deploy): detail pages are baked. The toast says so.
+- **Known edge**: the IPO form saves documents by deleting them all and writing back its own list. An operator who had the IPO form open BEFORE attaching, then saves it, removes what was just attached. Attach, then open the form.
+- **Measured at launch: 326 of 399 linked IPOs had something new to attach; 296 had no documents at all.** A bulk "attach to every linked IPO" button was offered rather than built.
+
 ### Not done yet
 - **BSE SME**: BSE's API refuses this server (403).
 - The journey timeline on a linked IPO's detail page.
@@ -939,7 +950,7 @@ cd apps/mobile && npx tsc --noEmit                 # mobile typecheck
 
 ## Open items
 - **PARTNER API — the partner's 2026-12-07 asks**: the application lookup and the one-call modify (lots, price, UPI, demat, PAN, name; NSE timestamp now kept and sent back) are LIVE. **Multiple bids (Bid 1–3) are on hold** until the operator has spoken to Sir. See *The application lookup* and *One modify for lots, price, UPI, demat, PAN and name*.
-- **IPO PIPELINE**: Mainboard (SEBI) and SME (NSE Emerge) are live. Not done: BSE SME (blocked), attaching DRHP/RHP to a catalogue IPO on the operator's click, an approval email, a mobile tile.
+- **IPO PIPELINE**: Mainboard (SEBI) and SME (NSE Emerge) are live. Not done: BSE SME (blocked), an approval email, a mobile tile.
 - **PARTNER API — left from 2026-11-23**: nothing of Sir's two asks. Worth knowing: only SIHL and Prudent Corporate are switched on; a new partner starts OFF and must be switched on in Partner API → API Access before its keys work.
 - **PARTNER BID API — what live bidding still waits on (2026-11-20).** Code for Phases 0–3 is built, deployed and committed; none of the rest is code. **NSE UAT credentials and certification** (the AIRAN FINSTOCKS logins are of unknown environment) · **counsel** on partners distributing through our membership and the prior-instruction duty · **the exchange member's written agreement** · **member logins for the pilot IPO** (JPL and ARDEE name Dam Capital / Axis Capital; only AIRAN FINSTOCKS exists, so `resolveBidRoute` refuses every IPO today). Then: the partner's limits in the panel → a live key with an IP allowlist → `PARTNER_BIDS_LIVE=true`.
   - **Decisions still open**: **Sir — whether to vault the raw PAN and bank account in old print rows** (`Application.partnerPayload` stores them as sent; screens show them masked; parked on the operator's instruction 2026-11-20) · whether a partner's PRINT for a PAN should block that partner's live BID for it (it does today: a print is `submitted` and counts in `assertPanFree`) · the exchange **category codes** for partner and consumer bids, unverified against the NSE spec.
