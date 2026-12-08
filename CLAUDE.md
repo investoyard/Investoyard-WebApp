@@ -939,7 +939,25 @@ cd apps/mobile && npx tsc --noEmit                 # mobile typecheck
   - SEBI's PDF when the detail page gave one, else SEBI's filing page; NSE's documents are the zip itself.
 - **The public IPO page shows an attached document only after the next site rebuild** (nightly, or a deploy): detail pages are baked. The toast says so.
 - **Known edge**: the IPO form saves documents by deleting them all and writing back its own list. An operator who had the IPO form open BEFORE attaching, then saves it, removes what was just attached. Attach, then open the form.
-- **Measured at launch: 326 of 399 linked IPOs had something new to attach; 296 had no documents at all.** A bulk "attach to every linked IPO" button was offered rather than built.
+- **Measured at launch: 326 of 399 linked IPOs had something new to attach; 296 had no documents at all.** The bulk button was built the same day — see *Bulk attach*.
+
+### The approval email (2026-12-08)
+- **One email per fetch that records a new approval**, to the operator-alert recipients (Provider Keys → "Operator alerts — email"). It lists each newly approved company once, with its regulator (SEBI or NSE Emerge), the day (or "date not published"), its draft's link, and whether it is already in the catalogue — the next step being to add it. `approval-email.ts` builds the text (4 tests).
+- **Sent from two places**: SEBI's weekly status run (a Section VI approval) and the NSE SME run — **never on the SME first load**, which is history, not news. It is sent AFTER catalogue linking, so it can say whether the IPO is entered. A mail failure never fails the run.
+- **`AlertsService.notify(subject, body)`** sends a plain notice to the same recipients without opening an alert row, so nothing waits on the dashboard to be resolved. Indigo heading, not red.
+- **No email can repeat**: it is driven by the status-change event, and the NSE rules stop a blank answer from moving a status back and forth.
+- The admin link in it comes from `SITE_ORIGIN`, default `https://investoyard.com`.
+
+### The mobile tile (2026-12-08)
+- **Insights → "IPO Pipeline"** opens `apps/mobile/app/pipeline.tsx`: upcoming companies only (opened, withdrawn and returned are left out), with board chips (All / Mainboard / SME), stage chips (All upcoming / In review / Approved / RHP filed / DRHP filed), the key date, DRHP / RHP buttons and "View IPO" when linked. 40 at a time.
+- **It reads the same `/ipo-pipeline` list as the web** — ~820 KB raw, **~92 KB gzipped on the wire**, about the IPO list's size, so no slimmer endpoint was built.
+- **THE VOCABULARY MOVED TO `packages/shared-types/src/pipeline.ts`** (statuses, the board-aware `pipelineStatus`, groups, `pipelineOpened`, `pipelineDate`; 7 tests) so a status reads the same on web and mobile — the house rule. `apps/web/lib/pipeline.ts` re-exports it and keeps only the browser fetchers.
+- **Statuses are OUTLINE chips coloured from theme text tokens, NOT the `Chip` tones** — those are the live-IPO status legend, and "SEBI query raised" wearing one would read as a stage of an open issue. Same reason the web uses outline chips.
+
+### Bulk attach (2026-12-08)
+- **Admin → IPO Pipeline → "Attach to all linked IPOs (N)"**: the single attach, for every linked company at once. `POST /admin/ipo-pipeline/attach-all` (`ipos.manage`), one audit row `ipo-pipeline.attach-all` with the counts.
+- **A request without `dryRun: false` only COUNTS.** The card loads that count first, says what it would add, and the click asks `confirm()` before writing. The card renders nothing when there is nothing to attach.
+- **Same rule as one at a time**: only `attachPlan`'s `new` items are written; nothing an IPO holds is replaced. Two pipeline records pointing at one IPO are planned in turn, each seeing what the previous one added, so a type is never attached twice.
 
 ### Not done yet
 - **BSE SME**: BSE's API refuses this server (403).
@@ -950,7 +968,7 @@ cd apps/mobile && npx tsc --noEmit                 # mobile typecheck
 
 ## Open items
 - **PARTNER API — the partner's 2026-12-07 asks**: the application lookup and the one-call modify (lots, price, UPI, demat, PAN, name; NSE timestamp now kept and sent back) are LIVE. **Multiple bids (Bid 1–3) are on hold** until the operator has spoken to Sir. See *The application lookup* and *One modify for lots, price, UPI, demat, PAN and name*.
-- **IPO PIPELINE**: Mainboard (SEBI) and SME (NSE Emerge) are live. Not done: BSE SME (blocked), an approval email, a mobile tile.
+- **IPO PIPELINE**: Mainboard (SEBI) and SME (NSE Emerge) are live. Not done: BSE SME (blocked).
 - **PARTNER API — left from 2026-11-23**: nothing of Sir's two asks. Worth knowing: only SIHL and Prudent Corporate are switched on; a new partner starts OFF and must be switched on in Partner API → API Access before its keys work.
 - **PARTNER BID API — what live bidding still waits on (2026-11-20).** Code for Phases 0–3 is built, deployed and committed; none of the rest is code. **NSE UAT credentials and certification** (the AIRAN FINSTOCKS logins are of unknown environment) · **counsel** on partners distributing through our membership and the prior-instruction duty · **the exchange member's written agreement** · **member logins for the pilot IPO** (JPL and ARDEE name Dam Capital / Axis Capital; only AIRAN FINSTOCKS exists, so `resolveBidRoute` refuses every IPO today). Then: the partner's limits in the panel → a live key with an IP allowlist → `PARTNER_BIDS_LIVE=true`.
   - **Decisions still open**: **Sir — whether to vault the raw PAN and bank account in old print rows** (`Application.partnerPayload` stores them as sent; screens show them masked; parked on the operator's instruction 2026-11-20) · whether a partner's PRINT for a PAN should block that partner's live BID for it (it does today: a print is `submitted` and counts in `assertPanFree`) · the exchange **category codes** for partner and consumer bids, unverified against the NSE spec.

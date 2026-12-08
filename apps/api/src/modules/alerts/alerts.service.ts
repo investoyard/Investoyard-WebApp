@@ -106,14 +106,27 @@ export class AlertsService {
     };
   }
 
-  private async mail(subject: string, body: string, resolved: boolean): Promise<boolean> {
+  /**
+   * A plain notice to the same recipients — news, not a fault (2026-12-08: the
+   * IPO pipeline's "new approvals" email). No alert row is opened, so nothing
+   * waits on the dashboard to be resolved.
+   */
+  async notify(subject: string, body: string): Promise<boolean> {
+    return this.mail(subject, body, 'info');
+  }
+
+  private async mail(subject: string, body: string, tone: boolean | 'info'): Promise<boolean> {
     const to = await this.recipients();
     let any = false;
-    const text = `${body}\n\n— Investoyard operator alerts\nSee them on the admin dashboard. Recipients are set in System Settings → Provider Keys → Operator alerts.`;
+    const info = tone === 'info';
+    const text = info
+      ? `${body}\n\n— Investoyard\nRecipients are set in System Settings → Provider Keys → Operator alerts.`
+      : `${body}\n\n— Investoyard operator alerts\nSee them on the admin dashboard. Recipients are set in System Settings → Provider Keys → Operator alerts.`;
+    const colour = info ? '#3c2e7e' : tone ? '#0c6b41' : '#b3372e';
     const html = `<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.5;color:#181a2e">`
-      + `<p style="margin:0 0 12px;font-weight:bold;color:${resolved ? '#0c6b41' : '#b3372e'}">${escapeHtml(subject)}</p>`
+      + `<p style="margin:0 0 12px;font-weight:bold;color:${colour}">${escapeHtml(subject)}</p>`
       + escapeHtml(body).replace(/\n/g, '<br>')
-      + `<p style="margin:16px 0 0;color:#5c6187;font-size:12px">Investoyard operator alerts · see them on the admin dashboard.</p></div>`;
+      + `<p style="margin:16px 0 0;color:#5c6187;font-size:12px">${info ? 'Investoyard · recipients are set in System Settings → Provider Keys → Operator alerts.' : 'Investoyard operator alerts · see them on the admin dashboard.'}</p></div>`;
     for (const addr of to) {
       try {
         const r = await this.email.send({ to: addr, subject: `Investoyard: ${subject}`, text, html }, { templateKey: 'operator-alert' });

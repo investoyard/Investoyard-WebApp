@@ -95,6 +95,8 @@ export default function IpoPipelineAdmin() {
         </div>
       </div>
 
+      {canManage && <BulkAttach onDone={load} />}
+
       <div className="filter-row" style={{ alignItems: 'flex-end', flexWrap: 'wrap' }}>
         <div className="field" style={{ minWidth: 220 }}>
           <label>Status</label>
@@ -296,6 +298,44 @@ function AttachDocs({ plan, symbol, onAttach, busy }: { plan: any[]; symbol: str
           Attach {picked.length ? picked.join(', ') : 'nothing'} to {symbol}
         </button>
       ) : <p className="muted" style={{ fontSize: 12.5, margin: '8px 0 0' }}>Nothing new to attach — {symbol} already has these.</p>}
+    </div>
+  );
+}
+
+/**
+ * Attach the newest DRHP / RHP / prospectus to EVERY linked catalogue IPO at
+ * once. It shows the count first (a dry run on the server) and asks before
+ * writing. Same rule as the single attach: nothing an IPO already holds is
+ * replaced. Renders nothing when there is nothing to attach.
+ */
+function BulkAttach({ onDone }: { onDone: () => void }) {
+  const toast = useToast();
+  const [plan, setPlan] = useState<{ ipos: number; documents: number; byType: Record<string, number> } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const refresh = useCallback(() => { api.attachAllPipelineDocs(true).then(setPlan).catch(() => setPlan(null)); }, []);
+  useEffect(() => { refresh(); }, [refresh]);
+  if (!plan || !plan.documents) return null;
+  const parts = Object.entries(plan.byType).map(([t, n]) => `${n} ${t}`).join(', ');
+  const go = async () => {
+    if (!window.confirm(`Attach ${plan.documents} documents (${parts}) to ${plan.ipos} catalogue IPOs?\n\nNothing an IPO already has is replaced. They show on the public IPO pages after the next site rebuild.`)) return;
+    setBusy(true);
+    try {
+      const r = await api.attachAllPipelineDocs(false);
+      toast.push(`Attached ${r.documents} documents to ${r.ipos} IPOs. They show on the public IPO pages after the next site rebuild (tonight).`, 'ok');
+      refresh();
+      onDone();
+    } catch (e: any) { toast.push(e.message, 'err'); } finally { setBusy(false); }
+  };
+  return (
+    <div className="card" style={{ marginBottom: 16 }}>
+      <div className="card-head">
+        <h3>Attach documents to catalogue IPOs</h3>
+        <button className="btn btn-primary btn-sm" onClick={go} disabled={busy}>{busy ? 'Attaching…' : `Attach to all linked IPOs (${plan.ipos})`}</button>
+      </div>
+      <p className="muted" style={{ margin: '0 16px 14px', fontSize: 13 }}>
+        {plan.ipos} linked IPOs are missing documents the pipeline holds: {parts}. Only what an IPO does not already have is added —
+        an existing DRHP, RHP or prospectus is never replaced.
+      </p>
     </div>
   );
 }

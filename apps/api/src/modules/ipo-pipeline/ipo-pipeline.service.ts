@@ -10,6 +10,9 @@ import { applyFiling, applyStatusRow, nearKeys, PIPELINE_STATUSES, type Pipeline
 import { pdfItems } from './pdf-items';
 import { applyNseSme, groupNseSme, nseRangeDate, type NseOfferDocRow } from './nse-sme';
 import { attachPlan } from './attach-plan';
+import { approvalEmail } from './approval-email';
+
+const ADMIN_PIPELINE_URL = `${(process.env.SITE_ORIGIN ?? 'https://investoyard.com').replace(/\/+$/, '')}/admin/ipo-pipeline/`;
 import { istToday } from '@investoyard/shared-types';
 
 /**
@@ -335,17 +338,20 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
       }
       const keys = await this.allKeys();
       let added = 0, changed = 0;
+      const approved: string[] = [];
       for (const row of report.rows) {
         const key = companyKey(row.company);
         await tenantContext.runUnscoped(async () => {
           const existing = await this.db().ipoPipeline.findUnique({ where: byKey('mainboard', key) });
           const { next, event } = applyStatusRow(existing, row, report.asOn);
           const r = await this.saveRecord(existing, key, next, event, keys);
+          if (event?.status === 'approved') approved.push(r.id);
           if (!existing) added++; else if (r.changed) changed++;
         });
       }
       await this.finishRun(run.id, { ok: true, rows: report.rows.length, added, changed, sourceUrl: pdfUrl, asOn: report.asOn });
       await this.linkCatalogue();
+      await this.announceApprovals(approved);
     } catch (e: any) {
       failed = e.message;
       await this.finishRun(run.id, { ok: false, error: e.message });
@@ -385,12 +391,15 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
       const today = istToday();
       const keys = await this.allKeys('sme');
       let added = 0, changed = 0;
+      const approved: string[] = [];
       for (const c of companies) {
         await tenantContext.runUnscoped(async () => {
           const db = this.db();
           const existing = await db.ipoPipeline.findUnique({ where: byKey('sme', c.key) });
           const { next, issueOpenDate, event } = applyNseSme(existing, c, today, firstLoad);
           const r = await this.saveRecord(existing, c.key, next, event, keys, 'sme', { issueOpenDate });
+          // The first load is history, not news: no email for approvals already in place.
+          if (event?.status === 'approved' && !firstLoad) approved.push(r.id);
           let newDoc = false;
           for (const d of c.docs) {
             const known = await db.ipoPipelineDocument.findUnique({ where: { pageUrl: d.url }, select: { id: true } });
@@ -405,6 +414,7 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
       }
       await this.finishRun(run.id, { ok: true, rows: rows.length, added, changed, problems: problems.length ? problems : undefined });
       await this.linkCatalogue();
+      await this.announceApprovals(approved);
     } catch (e: any) {
       failed = e.message;
       await this.finishRun(run.id, { ok: false, error: e.message });
@@ -436,6 +446,76 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
       n++;
     }
     return n;
+  }
+
+  /**
+   * POST /admin/ipo-pipeline/attach-all — the single attach, for every linked
+   * company at once (operator's click, 2026-12-08). Same rule as one at a time:
+   * only what `attachPlan` calls `new` is written, so nothing an IPO already
+   * holds is replaced. `dryRun` returns the counts without writing — the screen
+   * shows them before the operator confirms.
+   */
+  async attachAll(actorId: string, dryRun: boolean) {
+    const recs: any[] = await tenantContext.runUnscoped(() => this.db().ipoPipeline.findMany({
+      where: { ipoId: { not: null }, hidden: false },
+      include: { documents: true },
+    }));
+    const docs = await tenantContext.runUnscoped(() => this.prisma.ipoDocument.findMany({
+      where: { ipoId: { in: recs.map((r) => r.ipoId) } }, select: { ipoId: true, type: true, url: true },
+    }));
+    const held = new Map<string, { type: string; url: string }[]>();
+    for (const d of docs) held.set(d.ipoId, [...(held.get(d.ipoId) ?? []), d]);
+    // Two pipeline records can point at one IPO (a mainboard and an SME filing,
+    // or a manual link): plan each IPO once, from the records in order, adding
+    // what the first one attaches to what the next one sees.
+    const rows: { ipoId: string; type: string; url: string }[] = [];
+    const byType: Record<string, number> = {};
+    const ipos = new Set<string>();
+    for (const r of recs) {
+      const have = held.get(r.ipoId) ?? [];
+      const plan = attachPlan(r.documents, have).filter((p) => p.state === 'new');
+      for (const p of plan) {
+        rows.push({ ipoId: r.ipoId, type: p.type, url: p.url });
+        have.push({ type: p.type, url: p.url });
+        byType[p.type] = (byType[p.type] ?? 0) + 1;
+        ipos.add(r.ipoId);
+      }
+      held.set(r.ipoId, have);
+    }
+    const summary = { ipos: ipos.size, documents: rows.length, byType };
+    if (dryRun || !rows.length) return { ...summary, dryRun: true };
+    for (let i = 0; i < rows.length; i += 500) {
+      const chunk = rows.slice(i, i + 500);
+      await tenantContext.runUnscoped(() => this.prisma.ipoDocument.createMany({ data: chunk }));
+    }
+    await this.prisma.auditLog.create({
+      data: { action: 'ipo-pipeline.attach-all', actorId, targetType: 'ipo-pipeline', targetId: 'all', targetLabel: `${summary.ipos} IPOs`, detail: summary as any },
+    }).catch(() => { /* best-effort */ });
+    return { ...summary, dryRun: false };
+  }
+
+  /**
+   * One email per fetch that recorded new approvals (2026-12-08), to the
+   * operator-alert recipients. Sent AFTER catalogue linking, so the email can
+   * say whether the IPO is already entered. A mail failure never fails the run.
+   */
+  private async announceApprovals(ids: string[]) {
+    if (!ids.length) return;
+    try {
+      const recs: any[] = await tenantContext.runUnscoped(() => this.db().ipoPipeline.findMany({
+        where: { id: { in: ids }, hidden: false },
+        include: { documents: { where: { kind: { in: ['drhp', 'udrhp'] } }, orderBy: { filedOn: 'desc' }, take: 1 } },
+      }));
+      const symbols = await this.ipoSymbols(recs.map((r) => r.ipoId).filter(Boolean));
+      const mail = approvalEmail(recs.map((r) => ({
+        company: r.company, board: r.board, approvedOn: r.approvedOn,
+        ipoSymbol: r.ipoId ? symbols.get(r.ipoId) ?? null : null,
+        docUrl: r.documents[0] ? (r.documents[0].pdfUrl || r.documents[0].pageUrl) : null,
+      })), ADMIN_PIPELINE_URL);
+      if (mail) await this.alerts.notify(mail.subject, mail.body);
+    } catch (e: any) {
+      this.log.warn(`approval email: ${e.message}`);
+    }
   }
 
   /* ── runs and alerts ─────────────────────────────────────────────────── */

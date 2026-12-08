@@ -57,6 +57,7 @@ function RootStack() {
       <Stack.Screen name="gmp" options={{ title: `${LABEL.gmp} Trends` }} />
       <Stack.Screen name="subscription" options={{ title: 'Subscription' }} />
       <Stack.Screen name="performance" options={{ title: 'IPO Performance' }} />
+      <Stack.Screen name="pipeline" options={{ title: 'IPO Pipeline' }} />
       <Stack.Screen name="glossary" options={{ title: 'IPO Glossary' }} />
       <Stack.Screen name="news/index" options={{ title: 'News & Updates' }} />
       <Stack.Screen name="news/[slug]" options={{ title: 'Investoyard News' }} />

@@ -2024,5 +2024,8 @@ export const updatePipeline = (body: { id: string; ipoSymbol?: string | null; hi
 /** Copy the pipeline's newest DRHP / RHP / prospectus onto the linked catalogue IPO. Never replaces what the IPO already has. */
 export const attachPipelineDocs = (id: string, types: string[]) =>
   authed<{ attached: string[]; detail: any }>(`${API}/admin/ipo-pipeline/attach`, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ id, types }) });
+/** Bulk attach for every linked IPO. `dryRun: true` only counts; nothing is replaced either way. */
+export const attachAllPipelineDocs = (dryRun: boolean) =>
+  authed<{ ipos: number; documents: number; byType: Record<string, number>; dryRun: boolean }>(`${API}/admin/ipo-pipeline/attach-all`, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ dryRun }) });
 export const runPipeline = (kind: 'lists' | 'status' | 'backfill' | 'sme') =>
   authed<{ started: boolean; reason?: string }>(`${API}/admin/ipo-pipeline/run`, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ kind }) });

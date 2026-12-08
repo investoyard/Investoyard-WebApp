@@ -1,7 +1,7 @@
 /**
  * Insights tab — the discovery hub (keeps Home cards-first):
  *   1. Allotment checker — registrar-truth PAN lookup for ANY applicant
- *   2. Explore tiles → GMP · Subscription · Performance · News · Glossary · Calendar
+ *   2. Explore tiles → GMP · Subscription · Performance · IPO Pipeline · News · Glossary · Calendar
  */
 import { useCallback, useEffect, useState } from 'react';
 import { istToday, LABEL } from '@investoyard/shared-types';
@@ -17,7 +17,7 @@ import { Chip } from '../../components/ui/Chip';
 import { Button } from '../../components/ui/Button';
 import { SectionTitle } from '../../components/ui/SectionTitle';
 import {
-  BarsIcon, BookIcon, CalendarIcon, NewsIcon, SearchIcon, TrendUpIcon, type IconProps,
+  BarsIcon, BookIcon, CalendarIcon, DocsIcon, NewsIcon, SearchIcon, TrendUpIcon, type IconProps,
 } from '../../components/ui/icons';
 
 const PAN_RE = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
@@ -189,6 +189,7 @@ export default function InsightsScreen() {
         <Tile label={`${LABEL.gmp} Trends`} sub="day-wise · unofficial" Icon={TrendUpIcon} onPress={() => router.push('/gmp')} />
         <Tile label="Live Subscription" sub="category-wise demand" Icon={BarsIcon} onPress={() => router.push('/subscription')} />
         <Tile label="Listing Performance" sub="listing-day gains" Icon={SearchIcon} onPress={() => router.push('/performance')} />
+        <Tile label="IPO Pipeline" sub="DRHP filed → approved" Icon={DocsIcon} onPress={() => router.push('/pipeline')} />
         <Tile label="News & Updates" sub="IPO coverage" Icon={NewsIcon} onPress={() => router.push('/news')} />
         <Tile label="IPO Glossary" sub="every term, simply" Icon={BookIcon} onPress={() => router.push('/glossary')} />
         <Tile label="IPO Calendar" sub="all key dates" Icon={CalendarIcon} onPress={() => router.push('/calendar')} />

@@ -21,6 +21,11 @@ export class PipelineAttachDto {
   @IsOptional() @IsArray() @ArrayMaxSize(3) @IsIn(['DRHP', 'RHP', 'Prospectus'], { each: true }) types?: string[];
 }
 
+export class PipelineAttachAllDto {
+  /** true: count what would be attached, write nothing */
+  @IsOptional() @IsBoolean() dryRun?: boolean;
+}
+
 export class PipelineRunDto {
   @IsIn(['lists', 'status', 'backfill', 'sme']) kind!: RunKind;
 }
@@ -73,6 +78,12 @@ export class IpoPipelineAdminController {
   @RequirePermissions('ipos.manage')
   attach(@Req() req: any, @Body() dto: PipelineAttachDto) {
     return this.svc.attachDocuments(req.user?.sub, dto);
+  }
+
+  @Post('attach-all')
+  @RequirePermissions('ipos.manage')
+  attachAll(@Req() req: any, @Body() dto: PipelineAttachAllDto) {
+    return this.svc.attachAll(req.user?.sub, dto.dryRun !== false);
   }
 
   @Post('run')
