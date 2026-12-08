@@ -1,7 +1,8 @@
 import { API_BASE } from './api';
 
 /**
- * The IPO pipeline (2026-12-07): companies in SEBI's draft-offer process.
+ * The IPO pipeline (2026-12-07): companies in the draft-offer process —
+ * mainboard drafts with SEBI, SME drafts with NSE Emerge (2026-12-08).
  * One place for the status vocabulary, so the public page, the home card and
  * the admin screen name every status the same way.
  *
@@ -31,8 +32,8 @@ export const PIPELINE_STATUS: Record<PipelineStatus, { label: string; tone: 'mut
 /** The groups the public page filters on. "In review" covers every stage SEBI is still working through. */
 export const PIPELINE_GROUPS: { key: string; label: string; statuses: PipelineStatus[] }[] = [
   { key: 'all', label: 'All', statuses: [] },
-  { key: 'review', label: 'In SEBI review', statuses: ['under_review', 'query_raised', 'exchange_approval_awaited', 'other_regulator_awaited', 'on_hold'] },
-  { key: 'approved', label: 'SEBI Approved', statuses: ['approved'] },
+  { key: 'review', label: 'In review', statuses: ['under_review', 'query_raised', 'exchange_approval_awaited', 'other_regulator_awaited', 'on_hold'] },
+  { key: 'approved', label: 'Approved', statuses: ['approved'] },
   { key: 'rhp', label: 'RHP filed', statuses: ['rhp_filed'] },
   { key: 'filed', label: 'DRHP filed', statuses: ['drhp_filed'] },
   { key: 'opened', label: 'Opened', statuses: [] },
@@ -60,20 +61,39 @@ export interface PipelineRow {
   returnedOn: string | null;
   inLatestReport: boolean;
   ipoSymbol: string | null;
-  /** the catalogue IPO's open date, once linked */
+  /** the catalogue IPO's open date once linked, else the open date NSE publishes (SME) */
   ipoOpenDate?: string | null;
   documents: PipelineDoc[];
 }
 export interface PipelineList { asOn: string | null; counts: Record<string, number>; rows: PipelineRow[] }
-export interface PipelineSummary { asOn: string | null; counts: Record<string, number>; recentApprovals: { company: string; approvedOn: string | null }[] }
+export interface PipelineSummary { asOn: string | null; counts: Record<string, number>; recentApprovals: { company: string; approvedOn: string | null; board?: string }[] }
+
+/**
+ * A status as a reader should see it, for its board. An SME draft is reviewed
+ * and approved by NSE Emerge, not SEBI, so the SME wording names NSE; saying
+ * "SEBI Approved" there would credit the wrong regulator.
+ */
+export function pipelineStatus(status: string, board: string | null | undefined) {
+  const base = PIPELINE_STATUS[status as PipelineStatus] ?? PIPELINE_STATUS.drhp_filed;
+  if (board !== 'sme') return base;
+  if (status === 'approved') return { ...base, label: 'NSE Approved', explain: 'NSE Emerge has given its in-principle approval to the draft offer document. This is not an endorsement of the issue.' };
+  if (status === 'under_review') return { ...base, label: 'Under NSE review', explain: 'NSE Emerge is examining the draft offer document.' };
+  if (status === 'returned') return { ...base, label: 'Returned by NSE', explain: 'NSE Emerge returned the draft offer document.' };
+  if (status === 'drhp_filed') return { ...base, explain: 'The company has filed its draft offer document with NSE Emerge.' };
+  if (status === 'rhp_filed') return { ...base, label: 'RHP / prospectus filed', explain: 'The company has filed its red herring prospectus or prospectus — the issue dates are usually announced next.' };
+  return base;
+}
+
+export const PIPELINE_BOARDS = [{ key: 'all', label: 'All boards' }, { key: 'mainboard', label: 'Mainboard' }, { key: 'sme', label: 'SME' }] as const;
 
 /**
  * Has this company's IPO already opened? Then it is no longer in the pipeline:
- * it sits in the 'Opened' group and links to its IPO page, instead of reading
- * as still DRHP- or RHP-filed. India day, so no reader's timezone moves it.
+ * it sits in the 'Opened' group (linking to its IPO page when we carry it)
+ * instead of reading as still DRHP- or RHP-filed. India day, so no reader's
+ * timezone moves it.
  */
 export function pipelineOpened(r: PipelineRow, today: string): boolean {
-  return !!(r.ipoSymbol && r.ipoOpenDate && r.ipoOpenDate <= today);
+  return !!(r.ipoOpenDate && r.ipoOpenDate <= today);
 }
 
 /** Which filter group a row belongs to. */

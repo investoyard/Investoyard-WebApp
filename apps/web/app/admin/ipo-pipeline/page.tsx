@@ -2,11 +2,11 @@
 /**
  * Admin → IPO Management → IPO Pipeline (2026-12-07).
  *
- * Every company the fetcher has read from SEBI's DRHP/RHP lists and its weekly
- * processing-status report: where each one stands, its SEBI documents and its
+ * Every company the fetcher has read — Mainboard from SEBI's DRHP/RHP lists and
+ * its weekly processing-status report, SME from NSE Emerge's offer documents: where each one stands, its SEBI documents and its
  * history. The operator links a record to a catalogue IPO once it is entered,
  * hides a junk entry, and clears the review queue — names the fetcher was not
- * sure about. Status itself comes from SEBI and is not edited here.
+ * sure about. Status itself comes from SEBI / NSE and is not edited here.
  */
 import { useCallback, useEffect, useState } from 'react';
 import { useOperator } from '@/lib/operator-context';
@@ -16,9 +16,9 @@ import { PageHead } from '@/components/ui/Form';
 import { Loader } from '@/components/ui/Loader';
 import { useToast } from '@/components/ui/Toast';
 import * as api from '@/lib/tenants-admin';
-import { DOC_LABEL, PIPELINE_STATUS, pipelineDate, type PipelineStatus } from '@/lib/pipeline';
+import { DOC_LABEL, PIPELINE_STATUS, pipelineDate, pipelineStatus, type PipelineStatus } from '@/lib/pipeline';
 
-const RUN_LABEL: Record<string, string> = { 'drhp-list': 'DRHP list', 'rhp-list': 'RHP list', status: 'Status report', backfill: 'History load' };
+const RUN_LABEL: Record<string, string> = { 'drhp-list': 'DRHP list', 'rhp-list': 'RHP list', status: 'Status report', backfill: 'History load', 'sme-list': 'NSE SME list' };
 const when = (d?: string | null) => (d ? new Date(d).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—');
 
 export default function IpoPipelineAdmin() {
@@ -28,6 +28,7 @@ export default function IpoPipelineAdmin() {
   const [data, setData] = useState<any | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [status, setStatus] = useState('');
+  const [board, setBoard] = useState('');
   const [q, setQ] = useState('');
   const [review, setReview] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
@@ -35,13 +36,13 @@ export default function IpoPipelineAdmin() {
   const load = useCallback(async () => {
     try {
       setErr(null);
-      setData(await api.fetchPipelineAdmin({ ...(status ? { status } : {}), ...(q.trim() ? { q: q.trim() } : {}), ...(review ? { review: '1' } : {}) }));
+      setData(await api.fetchPipelineAdmin({ ...(status ? { status } : {}), ...(board ? { board } : {}), ...(q.trim() ? { q: q.trim() } : {}), ...(review ? { review: '1' } : {}) }));
     } catch (e: any) { setErr(e.message); }
-  }, [status, q, review]);
+  }, [status, board, q, review]);
 
   useEffect(() => { const t = setTimeout(load, 250); return () => clearTimeout(t); }, [load]);
 
-  const run = async (kind: 'lists' | 'status' | 'backfill') => {
+  const run = async (kind: 'lists' | 'status' | 'backfill' | 'sme') => {
     try {
       const r = await api.runPipeline(kind);
       toast.push(r.started ? 'Fetch started — it runs in the background. Refresh in a minute.' : (r.reason ?? 'Not started.'), r.started ? 'ok' : 'err');
@@ -57,7 +58,7 @@ export default function IpoPipelineAdmin() {
     <div>
       <PageHead
         title="IPO Pipeline"
-        sub={`Companies in SEBI's draft-offer process, read from SEBI's DRHP/RHP lists every 3 hours and its weekly status report${data?.asOn ? ` (latest: as on ${pipelineDate(data.asOn)})` : ''}.`}
+        sub={`Companies in the draft-offer process. Mainboard: SEBI's DRHP/RHP lists every 3 hours and its weekly status report${data?.asOn ? ` (latest: as on ${pipelineDate(data.asOn)})` : ''}. SME: NSE Emerge's offer documents every 3 hours (BSE SME is not covered).`}
       />
 
       {err && <div className="banner bad" style={{ marginBottom: 12 }}><span>{err}</span></div>}
@@ -69,6 +70,7 @@ export default function IpoPipelineAdmin() {
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <button className="btn btn-secondary btn-sm" onClick={() => run('lists')} disabled={data?.busy}>Fetch lists now</button>
               <button className="btn btn-secondary btn-sm" onClick={() => run('status')} disabled={data?.busy}>Check status report</button>
+              <button className="btn btn-secondary btn-sm" onClick={() => run('sme')} disabled={data?.busy}>Fetch NSE SME now</button>
             </div>
           )}
         </div>
@@ -101,6 +103,14 @@ export default function IpoPipelineAdmin() {
             {(Object.keys(PIPELINE_STATUS) as PipelineStatus[]).map((s) => (
               <option key={s} value={s}>{PIPELINE_STATUS[s].label} ({counts[s] ?? 0})</option>
             ))}
+          </select>
+        </div>
+        <div className="field" style={{ minWidth: 150 }}>
+          <label>Board</label>
+          <select className="input" value={board} onChange={(e) => setBoard(e.target.value)}>
+            <option value="">All boards</option>
+            <option value="mainboard">Mainboard (SEBI)</option>
+            <option value="sme">SME (NSE Emerge)</option>
           </select>
         </div>
         <div className="field" style={{ flex: 1, minWidth: 220, maxWidth: 380 }}>
@@ -136,19 +146,20 @@ export default function IpoPipelineAdmin() {
 }
 
 function PipelineRowView({ r, open, onToggle, canManage, onSaved }: { r: any; open: boolean; onToggle: () => void; canManage: boolean; onSaved: () => void }) {
-  const st = PIPELINE_STATUS[r.status as PipelineStatus];
+  const st = pipelineStatus(r.status, r.board);
   return (
     <>
       <tr onClick={onToggle} style={{ cursor: 'pointer' }} className={open ? 'is-open' : ''}>
         <td style={{ whiteSpace: 'normal', minWidth: 220 }}>
           <b>{r.company}</b>
+          <span className={`ppl-board ${r.board === 'sme' ? 'is-sme' : ''}`} style={{ marginLeft: 6 }}>{r.board === 'sme' ? 'SME' : 'Mainboard'}</span>
           {r.preFiling && <span className="st brand" style={{ marginLeft: 6 }}>Pre-filing</span>}
           {r.reviewReason && <span className="st warn" style={{ marginLeft: 6 }}>Review</span>}
           {r.hidden && <span className="st mut" style={{ marginLeft: 6 }}>Hidden</span>}
-          {!r.inLatestReport && ['under_review', 'query_raised', 'exchange_approval_awaited', 'other_regulator_awaited', 'on_hold'].includes(r.status)
+          {r.board !== 'sme' && !r.inLatestReport && ['under_review', 'query_raised', 'exchange_approval_awaited', 'other_regulator_awaited', 'on_hold'].includes(r.status)
             && <span className="st mut" style={{ marginLeft: 6 }} title="Not in SEBI's latest status report">Not in latest report</span>}
         </td>
-        <td><span className={`ppl-chip t-${st?.tone ?? 'muted'}`}>{st?.label ?? r.status}</span></td>
+        <td><span className={`ppl-chip t-${st.tone}`}>{st.label}</span></td>
         <td>{pipelineDate(r.statusOn)}</td>
         <td>{pipelineDate(r.drhpFiledOn)}</td>
         <td>{pipelineDate(r.approvedOn)}</td>
@@ -191,13 +202,13 @@ function PipelineDetail({ id, canManage, onSaved }: { id: string; canManage: boo
       {d.reviewReason && <div className="banner warn"><span>{d.reviewReason}</span></div>}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 14 }}>
         <div>
-          <h4 style={{ margin: '0 0 6px' }}>SEBI documents</h4>
+          <h4 style={{ margin: '0 0 6px' }}>{d.board === 'sme' ? 'NSE documents' : 'SEBI documents'}</h4>
           {d.documents.length ? (
             <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13 }}>
               {d.documents.map((doc: any) => (
                 <li key={doc.id}>
                   {pipelineDate(doc.filedOn)} · {DOC_LABEL[doc.kind] ?? doc.kind} ·{' '}
-                  <a href={doc.pdfUrl || doc.pageUrl} target="_blank" rel="noopener noreferrer">{doc.pdfUrl ? 'PDF' : 'SEBI page'} ↗</a>
+                  <a href={doc.pdfUrl || doc.pageUrl} target="_blank" rel="noopener noreferrer">{doc.pdfUrl ? 'Open' : 'SEBI page'} ↗</a>
                   {doc.abridgedUrl && <> · <a href={doc.abridgedUrl} target="_blank" rel="noopener noreferrer">Abridged ↗</a></>}
                 </li>
               ))}
@@ -211,7 +222,7 @@ function PipelineDetail({ id, canManage, onSaved }: { id: string; canManage: boo
           <h4 style={{ margin: '0 0 6px' }}>History</h4>
           <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13 }}>
             {d.events.map((e: any) => (
-              <li key={e.id}>{pipelineDate(e.on)} · {PIPELINE_STATUS[e.status as PipelineStatus]?.label ?? e.status} <span className="muted">({e.source === 'sebi-status' ? `status report as on ${pipelineDate(e.reportAsOn)}` : e.source === 'sebi-list' ? 'SEBI filing list' : 'admin'})</span></li>
+              <li key={e.id}>{pipelineDate(e.on)} · {pipelineStatus(e.status, d.board).label} <span className="muted">({e.source === 'sebi-status' ? `status report as on ${pipelineDate(e.reportAsOn)}` : e.source === 'sebi-list' ? 'SEBI filing list' : e.source === 'nse-sme' ? 'NSE Emerge offer documents' : 'admin'})</span></li>
             ))}
           </ul>
         </div>

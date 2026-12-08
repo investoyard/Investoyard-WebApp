@@ -8,7 +8,20 @@ import {
 } from './sebi-parse';
 import { applyFiling, applyStatusRow, nearKeys, PIPELINE_STATUSES, type PipelineEventInput, type PipelineFields } from './pipeline-rules';
 import { pdfItems } from './pdf-items';
+import { applyNseSme, groupNseSme, nseRangeDate, type NseOfferDocRow } from './nse-sme';
 import { istToday } from '@investoyard/shared-types';
+
+/**
+ * NSE Emerge — the SME source (2026-12-08). NSE serves its JSON only to a
+ * caller holding the cookies its own page sets, so a run opens the page first.
+ * `www.nseindia.com` now answers 301 to `.in`; we go straight there.
+ */
+const NSE = 'https://www.nseindia.in';
+const NSE_PAGE = `${NSE}/companies-listing/corporate-filings-offer-documents`;
+const NSE_SME_URL = (from: string, to: string) => `${NSE}/api/corporates/offerdocs?index=sme&from_date=${from}&to_date=${to}`;
+/** Two years back on every run — one ~420 KB response — so a status change on an older draft is never missed. */
+const SME_DAYS = 730;
+const SME_ALERT_KEY = 'pipeline:nse';
 
 const SEBI = 'https://www.sebi.gov.in';
 const LIST_URL = (smid: number) => `${SEBI}/sebiweb/home/HomeAction.do?doListing=yes&sid=3&ssid=15&smid=${smid}`;
@@ -37,6 +50,8 @@ const BACKFILL_DAYS = 730;
 const MAX_PDF_BYTES = 25 * 1024 * 1024;
 const ALERT_KEY = 'pipeline:sebi';
 
+export type RunKind = 'lists' | 'status' | 'backfill' | 'sme';
+
 class SebiBlocked extends Error {
   constructor() { super('SEBI’s firewall answered "Unauthorized Request Blocked" — the run stopped and will try again later.'); }
 }
@@ -47,6 +62,8 @@ const FIELDS: (keyof PipelineFields)[] = [
   'company', 'status', 'statusOn', 'leadManager', 'issueType', 'preFiling', 'drhpFiledOn', 'receivedOn',
   'lastCommunicationOn', 'approvedOn', 'withdrawnOn', 'returnedOn', 'rhpFiledOn', 'statusAsOn',
 ];
+type Board = 'mainboard' | 'sme';
+const byKey = (board: Board, companyKey: string) => ({ board_companyKey: { board, companyKey } });
 
 /**
  * The IPO pipeline (2026-12-07): companies in SEBI's draft-offer process, read
@@ -100,14 +117,17 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
     if (!list || Date.now() - new Date(list.startedAt).getTime() > LIST_EVERY_MS) await this.run('lists');
     const status = await this.lastRun(['status']);
     if (!status || Date.now() - new Date(status.startedAt).getTime() > STATUS_EVERY_MS) await this.run('status');
+    const sme = await this.lastRun(['sme-list']);
+    if (!sme || Date.now() - new Date(sme.startedAt).getTime() > LIST_EVERY_MS) await this.run('sme');
   }
 
   /** One run, never two at once. Used by the timer and by the admin's "Run now". */
-  async run(kind: 'lists' | 'status' | 'backfill'): Promise<{ started: boolean; reason?: string }> {
+  async run(kind: RunKind): Promise<{ started: boolean; reason?: string }> {
     if (this.busy) return { started: false, reason: 'A fetch is already running.' };
     this.busy = true;
     try {
       if (kind === 'status') await this.runStatus();
+      else if (kind === 'sme') await this.runSme();
       else await this.runLists(kind === 'backfill' ? BACKFILL_DAYS : 0);
       return { started: true };
     } finally {
@@ -116,7 +136,7 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** Start a run in the background (the admin button must not wait a backfill out). */
-  start(kind: 'lists' | 'status' | 'backfill'): { started: boolean; reason?: string } {
+  start(kind: RunKind): { started: boolean; reason?: string } {
     if (this.busy) return { started: false, reason: 'A fetch is already running.' };
     void this.run(kind).catch((e) => this.log.warn(`${kind}: ${e.message}`));
     return { started: true };
@@ -124,7 +144,7 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
 
   /* ── HTTP ────────────────────────────────────────────────────────────── */
 
-  private async get(url: string, init: { method?: string; body?: string; referer?: string } = {}): Promise<Response> {
+  private async get(url: string, init: { method?: string; body?: string; referer?: string; cookie?: string; json?: boolean } = {}): Promise<Response> {
     const wait = this.lastRequestAt + GAP_MS - Date.now();
     if (wait > 0) await sleep(wait);
     this.lastRequestAt = Date.now();
@@ -133,12 +153,14 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
       headers: {
         ...HEADERS,
         Referer: init.referer ?? `${SEBI}/`,
+        ...(init.json ? { Accept: 'application/json, text/plain, */*' } : {}),
+        ...(init.cookie ? { Cookie: init.cookie } : {}),
         ...(init.body ? { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'X-Requested-With': 'XMLHttpRequest' } : {}),
       },
       body: init.body,
       signal: AbortSignal.timeout(60_000),
     });
-    if (!res.ok) throw new Error(`SEBI answered ${res.status} for ${url}`);
+    if (!res.ok) throw new Error(`${new URL(url).hostname} answered ${res.status} for ${url}`);
     return res;
   }
 
@@ -209,8 +231,9 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
     await this.report(failed);
   }
 
-  private async allKeys(): Promise<Set<string>> {
-    const rows = await tenantContext.runUnscoped(() => this.db().ipoPipeline.findMany({ select: { companyKey: true } }));
+  /** The keys already held on one board — the "close to an existing name?" check never crosses boards. */
+  private async allKeys(board: Board = 'mainboard'): Promise<Set<string>> {
+    const rows = await tenantContext.runUnscoped(() => this.db().ipoPipeline.findMany({ where: { board }, select: { companyKey: true } }));
     return new Set(rows.map((r: any) => r.companyKey));
   }
 
@@ -220,7 +243,7 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
     if (!key) return 'same';
     return tenantContext.runUnscoped(async () => {
       const db = this.db();
-      const existing = await db.ipoPipeline.findUnique({ where: { companyKey: key } });
+      const existing = await db.ipoPipeline.findUnique({ where: byKey('mainboard', key) });
       const known = await db.ipoPipelineDocument.findUnique({ where: { pageUrl: f.pageUrl }, select: { id: true } });
       if (existing && known) return 'same';
       const { next, event } = applyFiling(existing, f, listKind);
@@ -235,15 +258,16 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** Write a record and its event. A new name close to an existing one goes to the review queue. */
-  private async saveRecord(existing: any, key: string, next: PipelineFields, event: PipelineEventInput | null, keys: Set<string>) {
+  private async saveRecord(existing: any, key: string, next: PipelineFields, event: PipelineEventInput | null, keys: Set<string>, board: Board = 'mainboard', extra: Record<string, unknown> = {}) {
     const db = this.db();
     const data: any = {};
     for (const f of FIELDS) if (!existing || existing[f] !== next[f]) data[f] = next[f];
+    for (const [k, v] of Object.entries(extra)) if (!existing || existing[k] !== v) data[k] = v;
     let id: string;
     if (!existing) {
       const near = nearKeys(key, keys);
       const created = await db.ipoPipeline.create({
-        data: { ...data, companyKey: key, reviewReason: near.length ? `Name is close to an existing company (${near.join(', ')}) — same company?` : null },
+        data: { ...data, companyKey: key, board, reviewReason: near.length ? `Name is close to an existing company (${near.join(', ')}) — same company?` : null },
       });
       keys.add(key);
       id = created.id;
@@ -313,7 +337,7 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
       for (const row of report.rows) {
         const key = companyKey(row.company);
         await tenantContext.runUnscoped(async () => {
-          const existing = await this.db().ipoPipeline.findUnique({ where: { companyKey: key } });
+          const existing = await this.db().ipoPipeline.findUnique({ where: byKey('mainboard', key) });
           const { next, event } = applyStatusRow(existing, row, report.asOn);
           const r = await this.saveRecord(existing, key, next, event, keys);
           if (!existing) added++; else if (r.changed) changed++;
@@ -328,6 +352,65 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
     await this.report(failed);
   }
 
+  /* ── NSE Emerge: SME drafts ──────────────────────────────────────────── */
+
+  /** Open NSE's page for its cookies, then read the SME offer-documents JSON. */
+  private async nseSmeRows(): Promise<NseOfferDocRow[]> {
+    const page = await this.get(NSE_PAGE, { referer: `${NSE}/` });
+    const cookie = page.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ');
+    await page.arrayBuffer();
+    if (!cookie) throw new Error('NSE’s page set no session cookie — the SME list could not be requested.');
+    const to = new Date();
+    const from = new Date(Date.now() - SME_DAYS * 86400_000);
+    const res = await this.get(NSE_SME_URL(nseRangeDate(from), nseRangeDate(to)), { referer: NSE_PAGE, cookie, json: true });
+    const text = await res.text();
+    let rows: unknown;
+    try { rows = JSON.parse(text); } catch { throw new Error(`NSE did not answer with JSON (${text.slice(0, 80).replace(/\s+/g, ' ')}…).`); }
+    if (!Array.isArray(rows)) throw new Error('NSE’s SME list was not a list.');
+    // An empty answer for two years of SME filings is a broken feed, not a quiet market.
+    if (rows.length < 20) throw new Error(`NSE’s SME list had only ${rows.length} rows for two years — not applied.`);
+    return rows as NseOfferDocRow[];
+  }
+
+  private async runSme() {
+    const run = await this.startRun('sme-list');
+    let failed: string | null = null;
+    try {
+      const rows = await this.nseSmeRows();
+      const { companies, problems } = groupNseSme(rows);
+      // An unknown status word leaves that company's status alone (null) — the
+      // rest are applied, and the run reports the problem.
+      const firstLoad = !(await tenantContext.runUnscoped(() => this.db().ipoPipelineRun.findFirst({ where: { kind: 'sme-list', ok: true } })));
+      const today = istToday();
+      const keys = await this.allKeys('sme');
+      let added = 0, changed = 0;
+      for (const c of companies) {
+        await tenantContext.runUnscoped(async () => {
+          const db = this.db();
+          const existing = await db.ipoPipeline.findUnique({ where: byKey('sme', c.key) });
+          const { next, issueOpenDate, event } = applyNseSme(existing, c, today, firstLoad);
+          const r = await this.saveRecord(existing, c.key, next, event, keys, 'sme', { issueOpenDate });
+          let newDoc = false;
+          for (const d of c.docs) {
+            const known = await db.ipoPipelineDocument.findUnique({ where: { pageUrl: d.url }, select: { id: true } });
+            if (known) continue;
+            await db.ipoPipelineDocument.create({
+              data: { pipelineId: r.id, kind: d.kind, title: d.title, filedOn: d.filedOn, pageUrl: d.url, pdfUrl: d.url },
+            }).catch(() => { /* saved by a concurrent run */ });
+            newDoc = true;
+          }
+          if (!existing) added++; else if (r.changed || newDoc) changed++;
+        });
+      }
+      await this.finishRun(run.id, { ok: true, rows: rows.length, added, changed, problems: problems.length ? problems : undefined });
+      await this.linkCatalogue();
+    } catch (e: any) {
+      failed = e.message;
+      await this.finishRun(run.id, { ok: false, error: e.message });
+    }
+    await this.report(failed, 'nse');
+  }
+
   /**
    * Link pipeline companies to their catalogue IPO when the name matches
    * EXACTLY ONE IPO (on companyKey). Measured 2026-12-07: 183 of 222 'RHP filed'
@@ -338,14 +421,15 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
    */
   async linkCatalogue(): Promise<number> {
     const [ipos, recs] = await Promise.all([
-      tenantContext.runUnscoped(() => this.prisma.ipo.findMany({ where: { hidden: false }, select: { id: true, name: true } })),
-      tenantContext.runUnscoped(() => this.db().ipoPipeline.findMany({ where: { ipoId: null }, select: { id: true, companyKey: true } })),
+      tenantContext.runUnscoped(() => this.prisma.ipo.findMany({ where: { hidden: false }, select: { id: true, name: true, type: true } })),
+      tenantContext.runUnscoped(() => this.db().ipoPipeline.findMany({ where: { ipoId: null }, select: { id: true, companyKey: true, board: true } })),
     ]);
-    const byKey = new Map<string, string[]>();
-    for (const i of ipos) { const k = companyKey(i.name); byKey.set(k, [...(byKey.get(k) ?? []), i.id]); }
+    // Matched within the board: an SME draft never links to a mainboard IPO of the same name.
+    const index = new Map<string, string[]>();
+    for (const i of ipos) { const k = `${i.type}|${companyKey(i.name)}`; index.set(k, [...(index.get(k) ?? []), i.id]); }
     let n = 0;
     for (const r of recs as any[]) {
-      const m = byKey.get(r.companyKey);
+      const m = index.get(`${r.board}|${r.companyKey}`);
       if (m?.length !== 1) continue;
       await tenantContext.runUnscoped(() => this.db().ipoPipeline.update({ where: { id: r.id }, data: { ipoId: m[0] } }));
       n++;
@@ -370,13 +454,15 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
     }));
   }
 
-  /** A failed run opens one operator alert; the next good run resolves it. */
-  private async report(failed: string | null) {
+  /** A failed run opens one operator alert per source; the next good run of that source resolves it. */
+  private async report(failed: string | null, source: 'sebi' | 'nse' = 'sebi') {
+    const key = source === 'nse' ? SME_ALERT_KEY : ALERT_KEY;
+    const who = source === 'nse' ? 'NSE SME' : 'SEBI';
     try {
       if (failed) {
-        await this.alerts.open({ key: ALERT_KEY, kind: 'pipeline-fetch', severity: 'warning', title: 'SEBI IPO pipeline fetch failed', detail: failed.slice(0, 500) });
+        await this.alerts.open({ key, kind: 'pipeline-fetch', severity: 'warning', title: `${who} IPO pipeline fetch failed`, detail: failed.slice(0, 500) });
       } else {
-        await this.alerts.resolve(ALERT_KEY, 'The next SEBI fetch succeeded.');
+        await this.alerts.resolve(key, `The next ${who} fetch succeeded.`);
       }
     } catch (e: any) {
       this.log.warn(`alert: ${e.message}`);
@@ -427,8 +513,9 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
         withdrawnOn: r.withdrawnOn, returnedOn: r.returnedOn,
         inLatestReport: !!asOn && r.statusAsOn === asOn,
         ipoSymbol: r.ipoId ? info.get(r.ipoId)?.symbol ?? null : null,
-        // the catalogue IPO's open date: the page moves an issue that has opened to its own group
-        ipoOpenDate: r.ipoId ? info.get(r.ipoId)?.openDate ?? null : null,
+        // the catalogue IPO's open date, else the exchange's (NSE SME): the page
+        // moves an issue that has opened to its own group
+        ipoOpenDate: (r.ipoId ? info.get(r.ipoId)?.openDate : null) ?? r.issueOpenDate ?? null,
         documents: r.documents.map((d: any) => ({ kind: d.kind, filedOn: d.filedOn, title: d.title, url: d.pdfUrl || d.pageUrl, pageUrl: d.pageUrl, abridgedUrl: d.abridgedUrl })),
       })),
     };
@@ -440,10 +527,12 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
    */
   async publicSummary() {
     const [recs, recent, asOn] = await Promise.all([
-      tenantContext.runUnscoped(() => this.db().ipoPipeline.findMany({ where: { hidden: false }, select: { status: true, ipoId: true } })),
+      tenantContext.runUnscoped(() => this.db().ipoPipeline.findMany({ where: { hidden: false }, select: { status: true, ipoId: true, issueOpenDate: true } })),
+      // Undated approvals (NSE gives no date; an SME approval held before our
+      // first load) cannot be "latest" — DESC would sort their nulls first.
       tenantContext.runUnscoped(() => this.db().ipoPipeline.findMany({
-        where: { hidden: false, status: 'approved' }, orderBy: { approvedOn: 'desc' }, take: 3,
-        select: { company: true, approvedOn: true },
+        where: { hidden: false, status: 'approved', approvedOn: { not: null } }, orderBy: { approvedOn: 'desc' }, take: 3,
+        select: { company: true, approvedOn: true, board: true },
       })),
       this.latestAsOn(),
     ]);
@@ -454,7 +543,7 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
     const counts: Record<string, number> = { opened: 0 };
     for (const s of PIPELINE_STATUSES) counts[s] = 0;
     for (const r of recs as any[]) {
-      const open = r.ipoId ? info.get(r.ipoId)?.openDate : null;
+      const open = (r.ipoId ? info.get(r.ipoId)?.openDate : null) ?? r.issueOpenDate;
       if (open && open <= today) counts.opened++;
       else counts[r.status] = (counts[r.status] ?? 0) + 1;
     }
@@ -462,8 +551,9 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** GET /admin/ipo-pipeline — everything, with the review queue and fetch health. */
-  async adminList(q: { status?: string; q?: string; review?: string; hidden?: string }) {
+  async adminList(q: { status?: string; q?: string; review?: string; hidden?: string; board?: string }) {
     const where: any = {};
+    if (q.board === 'mainboard' || q.board === 'sme') where.board = q.board;
     if (q.status) where.status = String(q.status);
     if (q.review === '1') where.reviewReason = { not: null };
     if (q.hidden === '1') where.hidden = true;
@@ -521,7 +611,13 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
     if (dto.note !== undefined) data.note = dto.note ? String(dto.note).slice(0, 1000) : null;
     if (dto.clearReview) data.reviewReason = null;
     if (!Object.keys(data).length) throw new BadRequestException('Nothing to change.');
-    await tenantContext.runUnscoped(() => this.db().ipoPipeline.update({ where: { id: r.id }, data }));
+    try {
+      await tenantContext.runUnscoped(() => this.db().ipoPipeline.update({ where: { id: r.id }, data }));
+    } catch (e: any) {
+      // Moving a company to the other board when that board already holds it.
+      if (e?.code === 'P2002') throw new BadRequestException('That board already has a record for this company.');
+      throw e;
+    }
     await this.prisma.auditLog.create({
       data: { action: 'ipo-pipeline.update', actorId, targetType: 'ipo-pipeline', targetId: r.id, targetLabel: r.company, detail: data as any },
     }).catch(() => { /* best-effort */ });

@@ -3,7 +3,7 @@ import { IsBoolean, IsIn, IsOptional, IsString } from 'class-validator';
 import { JwtAuthGuard } from '../../common/jwt-auth.guard';
 import { PermissionsGuard } from '../../common/permissions.guard';
 import { RequirePermissions } from '../../common/require-permissions.decorator';
-import { IpoPipelineService } from './ipo-pipeline.service';
+import { IpoPipelineService, type RunKind } from './ipo-pipeline.service';
 
 export class PipelineUpdateDto {
   @IsString() id!: string;
@@ -16,10 +16,10 @@ export class PipelineUpdateDto {
 }
 
 export class PipelineRunDto {
-  @IsIn(['lists', 'status', 'backfill']) kind!: 'lists' | 'status' | 'backfill';
+  @IsIn(['lists', 'status', 'backfill', 'sme']) kind!: RunKind;
 }
 
-/** GET /ipo-pipeline — public: the companies in SEBI's draft-offer process, with SEBI's own links. */
+/** GET /ipo-pipeline — public: companies in SEBI's (mainboard) and NSE Emerge's (SME) draft-offer process, with the regulator's own links. */
 @Controller('ipo-pipeline')
 export class IpoPipelineController {
   constructor(private readonly svc: IpoPipelineService) {}
@@ -48,7 +48,7 @@ export class IpoPipelineAdminController {
   @Get()
   @RequirePermissions('ipos.view')
   list(@Query() q: any) {
-    return this.svc.adminList({ status: q.status, q: q.q, review: q.review, hidden: q.hidden });
+    return this.svc.adminList({ status: q.status, q: q.q, review: q.review, hidden: q.hidden, board: q.board });
   }
 
   @Get('detail')

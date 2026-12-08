@@ -3,8 +3,8 @@ import { useEffect, useState } from 'react';
 import { fetchPipelineSummary, pipelineDate, type PipelineSummary } from '@/lib/pipeline';
 
 /**
- * Home rail: the IPO pipeline at a glance — how many companies are in SEBI
- * review, approved and RHP-filed, and the latest approvals — linking to the
+ * Home rail: the IPO pipeline at a glance — how many companies (Mainboard with
+ * SEBI, SME with NSE Emerge) are in review, approved and RHP-filed, and the latest approvals — linking to the
  * full page. Fetched in the browser from a small summary route. Renders
  * nothing until it has real numbers, and nothing if the API cannot be reached:
  * a card of zeros would read as an empty pipeline.
@@ -21,14 +21,14 @@ export function PipelineCard() {
     <a className="ppl-card" href="/ipos/pipeline">
       <span className="ppl-card-h">IPO pipeline</span>
       <span className="ppl-card-grid">
-        <span><b className="mono">{review}</b>in SEBI review</span>
-        <span><b className="mono">{c.approved ?? 0}</b>SEBI approved</span>
+        <span><b className="mono">{review}</b>in review</span>
+        <span><b className="mono">{c.approved ?? 0}</b>approved</span>
         <span><b className="mono">{c.rhp_filed ?? 0}</b>RHP filed</span>
       </span>
       {s.recentApprovals?.length ? (
         <span className="ppl-card-list">
           {s.recentApprovals.map((a) => (
-            <span key={a.company}><em>{a.company}</em> · approved {pipelineDate(a.approvedOn)}</span>
+            <span key={a.company}><em>{a.company}</em> · {a.board === 'sme' ? 'NSE' : 'SEBI'} approved {pipelineDate(a.approvedOn)}</span>
           ))}
         </span>
       ) : null}

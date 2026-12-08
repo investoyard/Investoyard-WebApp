@@ -2021,5 +2021,5 @@ export const fetchPipelineDetail = (id: string) =>
   authed<any>(`${API}/admin/ipo-pipeline/detail?id=${encodeURIComponent(id)}`, { method: 'GET' });
 export const updatePipeline = (body: { id: string; ipoSymbol?: string | null; hidden?: boolean; board?: string; note?: string | null; clearReview?: boolean }) =>
   authed<any>(`${API}/admin/ipo-pipeline/update`, { method: 'PATCH', headers: JSON_HEADERS, body: JSON.stringify(body) });
-export const runPipeline = (kind: 'lists' | 'status' | 'backfill') =>
+export const runPipeline = (kind: 'lists' | 'status' | 'backfill' | 'sme') =>
   authed<{ started: boolean; reason?: string }>(`${API}/admin/ipo-pipeline/run`, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ kind }) });

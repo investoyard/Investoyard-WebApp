@@ -1688,8 +1688,9 @@ model IpoPipeline {
   id                  String   @id @default(uuid())
   /// the name as SEBI last wrote it
   company             String
-  /// the matching key (companyKey in sebi-parse.ts) — one record per company
-  companyKey          String   @unique
+  /// the matching key (companyKey in sebi-parse.ts) — one record per company PER BOARD
+  /// (a mainboard filing with SEBI and an SME filing with NSE are separate processes)
+  companyKey          String
   /// mainboard | sme (SEBI processes mainboard; SME files with the exchanges)
   board               String   @default("mainboard")
   /// drhp_filed | under_review | query_raised | exchange_approval_awaited |
@@ -1712,6 +1713,9 @@ model IpoPipeline {
   rhpFiledOn          String?
   /// the "as on" date of the last status report this record appeared in
   statusAsOn          String?
+  /// the issue open date the exchange publishes (NSE SME) — marks an issue as opened
+  /// even when it is not in our catalogue
+  issueOpenDate       String?
   /// the catalogue IPO, once entered
   ipoId               String?
   /// hidden from the public page (junk entry, wrong company)
@@ -1728,6 +1732,8 @@ model IpoPipeline {
 
   @@index([status])
   @@index([ipoId])
+
+  @@unique([board, companyKey])
 }
 
 /// One SEBI filing: DRHP, UDRHP, addendum, corrigendum, RHP… `pageUrl` is SEBI's

@@ -2,13 +2,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import { istToday } from '@investoyard/shared-types';
 import {
-  DOC_LABEL, PIPELINE_GROUPS, PIPELINE_STATUS, fetchPipeline, pipelineDate, pipelineGroupOf, pipelineOpened,
+  DOC_LABEL, PIPELINE_BOARDS, PIPELINE_GROUPS, fetchPipeline, pipelineDate, pipelineGroupOf, pipelineOpened, pipelineStatus,
   type PipelineList, type PipelineRow,
 } from '@/lib/pipeline';
 
 /**
- * IPO Pipeline — every company in SEBI's draft-offer process, from DRHP filing
- * to RHP, with SEBI's own documents linked (2026-12-07).
+ * IPO Pipeline — every company in the draft-offer process, from DRHP filing to
+ * RHP: mainboard drafts with SEBI (2026-12-07), SME drafts with NSE Emerge
+ * (2026-12-08), each with the regulator's own documents linked.
  *
  * Baked at build time for search engines, then re-fetched in the browser. A
  * failed refresh keeps the baked list and says so; it never shows an empty page
@@ -34,6 +35,7 @@ export function PipelineHub({ baked, builtOn }: { baked: PipelineList; builtOn: 
   const [data, setData] = useState<PipelineList>(baked);
   const [stale, setStale] = useState(false);
   const [group, setGroup] = useState('all');
+  const [board, setBoard] = useState('all');
   const [q, setQ] = useState('');
   const [shown, setShown] = useState(PAGE);
 
@@ -47,17 +49,19 @@ export function PipelineHub({ baked, builtOn }: { baked: PipelineList; builtOn: 
      The real day arrives in an effect. */
   const [today, setToday] = useState(builtOn);
   useEffect(() => { setToday(istToday()); }, []);
-  const groupCount = (key: string) => (key === 'all' ? data.rows.length : data.rows.filter((r) => pipelineGroupOf(r, today) === key).length);
+  const onBoard = useMemo(() => (board === 'all' ? data.rows : data.rows.filter((r) => r.board === board)), [data, board]);
+  const groupCount = (key: string) => (key === 'all' ? onBoard.length : onBoard.filter((r) => pipelineGroupOf(r, today) === key).length);
+  const boardCount = (key: string) => (key === 'all' ? data.rows.length : data.rows.filter((r) => r.board === key).length);
 
   const rows = useMemo(() => {
     const needle = q.trim().toLowerCase();
-    return data.rows
+    return onBoard
       .filter((r) => group === 'all' || pipelineGroupOf(r, today) === group)
       .filter((r) => !needle || r.company.toLowerCase().includes(needle) || (r.leadManager ?? '').toLowerCase().includes(needle))
       .sort((a, b) => (activity(b) > activity(a) ? 1 : activity(b) < activity(a) ? -1 : a.company.localeCompare(b.company)));
-  }, [data, group, q, today]);
+  }, [onBoard, group, q, today]);
 
-  useEffect(() => { setShown(PAGE); }, [group, q]);
+  useEffect(() => { setShown(PAGE); }, [group, q, board]);
 
   return (
     <div className="gh ppl">
@@ -65,20 +69,28 @@ export function PipelineHub({ baked, builtOn }: { baked: PipelineList; builtOn: 
         <div>
           <h1>IPO Pipeline</h1>
           <p className="muted" style={{ fontSize: 14, marginTop: 6, maxWidth: 680 }}>
-            Mainboard companies that have filed their draft prospectus with SEBI, and where each one stands —
-            from DRHP filing to SEBI approval to RHP.
+            Companies that have filed their draft prospectus — Mainboard with SEBI, SME with NSE Emerge — and where
+            each one stands, from DRHP filing to approval to RHP.
           </p>
         </div>
       </div>
 
       <div className="ppl-counts" aria-label="Pipeline at a glance">
-        <div><b className="mono">{groupCount('review')}</b><span>in SEBI review</span></div>
-        <div><b className="mono">{groupCount('approved')}</b><span>SEBI approved</span></div>
+        <div><b className="mono">{groupCount('review')}</b><span>in review</span></div>
+        <div><b className="mono">{groupCount('approved')}</b><span>approved</span></div>
         <div><b className="mono">{groupCount('rhp')}</b><span>RHP filed</span></div>
         <div><b className="mono">{groupCount('filed')}</b><span>DRHP filed</span></div>
       </div>
 
       <div className="gh-filters ppl-filters">
+        <div className="cal-seg ppl-seg ppl-boards" role="tablist" aria-label="Board">
+          {PIPELINE_BOARDS.map((b) => (
+            <button key={b.key} type="button" role="tab" aria-selected={board === b.key}
+              className={`cal-seg-btn ${board === b.key ? 'on' : ''}`} onClick={() => setBoard(b.key)}>
+              {b.label} <span className="ppl-n">{boardCount(b.key)}</span>
+            </button>
+          ))}
+        </div>
         <div className="cal-seg ppl-seg" role="tablist" aria-label="Status">
           {PIPELINE_GROUPS.map((g) => (
             <button key={g.key} type="button" role="tab" aria-selected={group === g.key}
@@ -99,13 +111,17 @@ export function PipelineHub({ baked, builtOn }: { baked: PipelineList; builtOn: 
         </div>
         {rows.length === 0 ? (
           <p className="muted" style={{ padding: '22px 0', textAlign: 'center' }}>
-            {data.rows.length ? 'No company matches these filters.' : 'The pipeline is being loaded from SEBI — check back shortly.'}
+            {data.rows.length ? 'No company matches these filters.' : 'The pipeline is being loaded — check back shortly.'}
           </p>
         ) : rows.slice(0, shown).map((r) => {
-          const st = PIPELINE_STATUS[r.status] ?? PIPELINE_STATUS.drhp_filed;
+          const st = pipelineStatus(r.status, r.board);
           const opened = pipelineOpened(r, today);
           const kd = keyDate(r);
-          const main = r.documents.filter((d) => ['drhp', 'udrhp', 'rhp'].includes(d.kind));
+          // The newest document of each kind only: a refiled company carries its
+          // withdrawn draft too, and two identical "DRHP" links tell a reader nothing.
+          const main = r.documents
+            .filter((d) => ['drhp', 'udrhp', 'rhp', 'prospectus'].includes(d.kind))
+            .filter((d, i, all) => all.findIndex((x) => x.kind === d.kind) === i);
           return (
             <div className="ppl-row" key={r.id}>
               <span className="ppl-co">
@@ -113,13 +129,16 @@ export function PipelineHub({ baked, builtOn }: { baked: PipelineList; builtOn: 
                   {r.ipoSymbol ? <a href={`/ipos/${r.ipoSymbol}`}>{r.company}</a> : r.company}
                 </span>
                 <span className="ppl-meta">
-                  {[r.leadManager, r.issueType && r.issueType !== 'Pre-filing' ? r.issueType : null].filter(Boolean).join(' · ') || 'Mainboard'}
+                  <span className={`ppl-board ${r.board === 'sme' ? 'is-sme' : ''}`}>{r.board === 'sme' ? 'SME' : 'Mainboard'}</span>
+                  {[r.leadManager, r.issueType && r.issueType !== 'Pre-filing' ? r.issueType : null].filter(Boolean).join(' · ')}
                   {r.preFiling && <span className="ppl-tag" title="Filed through SEBI’s confidential pre-filing route">Pre-filing</span>}
                 </span>
               </span>
               <span className="ppl-st">
-                {opened
+                {opened && r.ipoSymbol
                   ? <a className="ppl-chip t-ok" href={`/ipos/${r.ipoSymbol}`} title="This IPO has opened — see its page">Opened · view IPO</a>
+                  : opened
+                  ? <span className="ppl-chip t-ok" title={`The issue opened on ${pipelineDate(r.ipoOpenDate)}`}>Opened {pipelineDate(r.ipoOpenDate)}</span>
                   : <span className={`ppl-chip t-${st.tone}`} title={st.explain}>{st.label}</span>}
               </span>
               <span className="ppl-d"><em className="ppl-lbl">DRHP filed</em>{pipelineDate(r.drhpFiledOn)}</span>
@@ -142,9 +161,10 @@ export function PipelineHub({ baked, builtOn }: { baked: PipelineList; builtOn: 
           </div>
         )}
         <p className="disclaimer" style={{ margin: '14px 2px 2px' }}>
-          Source: SEBI — draft and red herring prospectus filings, and SEBI’s weekly processing status of draft offer documents
-          {data.asOn ? <> as on {pipelineDate(data.asOn)}</> : null}. “SEBI Approved” means SEBI has issued its observations on the
-          draft offer document; it is not an endorsement of the issue or of the company. Documents open on SEBI’s website.
+          Sources: Mainboard — SEBI’s draft and red herring prospectus filings, and its weekly processing status of draft offer
+          documents{data.asOn ? <> as on {pipelineDate(data.asOn)}</> : null}. SME — NSE Emerge’s offer documents (BSE SME is not
+          covered). “SEBI Approved” means SEBI has issued its observations on the draft offer document; “NSE Approved” means NSE has
+          given its in-principle approval. Neither is an endorsement of the issue or of the company. Documents open on SEBI’s or NSE’s website.
           This is information, not a recommendation to apply.
         </p>
       </div>

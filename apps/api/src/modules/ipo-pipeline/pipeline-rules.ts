@@ -38,7 +38,7 @@ export interface PipelineFields {
 export interface PipelineEventInput {
   status: PipelineStatus;
   on: string | null;
-  source: 'sebi-list' | 'sebi-status' | 'admin';
+  source: 'sebi-list' | 'sebi-status' | 'nse-sme' | 'admin';
   reportAsOn?: string | null;
   detail?: Record<string, unknown>;
 }

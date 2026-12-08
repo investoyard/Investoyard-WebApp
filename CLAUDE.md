@@ -894,8 +894,27 @@ cd apps/mobile && npx tsc --noEmit                 # mobile typecheck
   - **`touch apps/api/web.config` once the compile has finished** restarted it cleanly, and the route answered 200.
   - **Check `/api/health` answers 503 before compiling**; a 200 means the pool is still running.
 
+### SME, from NSE Emerge (2026-12-08)
+- **An SME draft is filed with the EXCHANGE, not SEBI, and the exchange approves it** (in-principle approval). So SME is a second source with its own wording: an SME row reads **"NSE Approved"** and **"Under NSE review"** (`pipelineStatus(status, board)` in `lib/pipeline.ts`). Calling an SME approval "SEBI Approved" would credit the wrong regulator.
+- **The source is the JSON behind NSE's "Offer Documents → SME" page**: `GET https://www.nseindia.in/api/corporates/offerdocs?index=sme&from_date=DD-MM-YYYY&to_date=DD-MM-YYYY`.
+  - It needs the cookies NSE's own page sets, so a run opens `/companies-listing/corporate-filings-offer-documents` first and sends its `getSetCookie()` values back. Same 4 s gap as SEBI.
+  - **Two years in ONE request** (~420 KB, ~396 rows) on every run, every 3 hours, so a status change on an older draft is never missed. With no date range it returns 1,379 rows back to 2012.
+  - Each row carries the DRHP, RHP and final-prospectus links (zips on nsearchives.nseindia.in), the draft's status word (Under Process / Approved / Withdrawn / Returned / none) and the issue dates. **No approval date.**
+- **`nse-sme.ts` holds the reader and the rules, pure, with 17 tests against real rows** (`__fixtures__/nse-sme-offerdocs.json`, PAN and XBRL columns removed).
+  - **A COMPANY CAN HAVE SEVERAL ROWS**: a withdrawn draft and its refiling, or a separate row with only the RHP or prospectus. Rows are grouped by company first and the newest draft decides. An RHP, prospectus or issue date older than that draft belongs to an earlier attempt and is ignored.
+  - **NSE's `pan_no` CANNOT BE TRUSTED**: two different companies share one (Blueocean Ecotech / Badri Cotsyn, Aarish Outdoors / Ravita Engineering). Grouping is by `companyKey`, never PAN, and PAN is not stored.
+  - **An approval is dated the day we first see it, and never on the first load** (left undated then). The home card lists only DATED approvals: `ORDER BY approvedOn DESC` would otherwise put the undated ones first.
+  - An unknown status word is reported in the run's problems and that company is saved as `drhp_filed`; the rest still apply.
+- **`IpoPipeline` is now unique on `(board, companyKey)`**, not `companyKey` alone: a mainboard filing with SEBI and an SME filing with NSE are separate processes. Every lookup goes through `byKey(board, key)`, and the "close to an existing name" review check stays within one board.
+  - **`db push` needed `--accept-data-loss`** only because a unique constraint was being added. There were 508 rows and 508 distinct pairs, so nothing could collide.
+- **`IpoPipeline.issueOpenDate`** is NSE's open date. An issue counts as opened when either the linked catalogue IPO or NSE says so; one we don't carry shows "Opened <date>" with no link.
+- **Catalogue linking now matches within the board** (`Ipo.type` against `IpoPipeline.board`), so an SME draft never links to a mainboard IPO of the same name.
+- **Its own alert key, `pipeline:nse`** ("NSE SME IPO pipeline fetch failed"), apart from SEBI's. A run with fewer than 20 rows for two years is refused as a broken feed, not applied.
+- Admin: board filter, a board tag on every row, "Fetch NSE SME now", runs listed as "NSE SME list". The public page has an All boards / Mainboard / SME filter.
+- **First read, measured 2026-12-08: 309 SME companies** — 37 under NSE review, 54 approved, 16 drafts with no status, 25 withdrawn, 3 returned, 174 with an RHP or prospectus (132 already opened by NSE's dates).
+
 ### Not done yet
-- **SME**: NSE Emerge draft filings — the endpoint is still to be found; BSE SME is blocked.
+- **BSE SME**: BSE's API refuses this server (403).
 - The journey timeline on a linked IPO's detail page.
 - Attaching DRHP/RHP to a catalogue IPO on the operator's click.
 - An email when a company gets SEBI approval.
@@ -903,6 +922,7 @@ cd apps/mobile && npx tsc --noEmit                 # mobile typecheck
 
 ## Open items
 - **PARTNER API — the partner's 2026-12-07 asks**: the application lookup and the one-call modify (lots, price, UPI, demat, PAN, name; NSE timestamp now kept and sent back) are LIVE. **Multiple bids (Bid 1–3) are on hold** until the operator has spoken to Sir. See *The application lookup* and *One modify for lots, price, UPI, demat, PAN and name*.
+- **IPO PIPELINE**: Mainboard (SEBI) and SME (NSE Emerge) are live. Not done: BSE SME (blocked), the journey timeline on a linked IPO page, attaching DRHP/RHP to a catalogue IPO on the operator's click, an approval email, a mobile tile.
 - **PARTNER API — left from 2026-11-23**: nothing of Sir's two asks. Worth knowing: only SIHL and Prudent Corporate are switched on; a new partner starts OFF and must be switched on in Partner API → API Access before its keys work.
 - **PARTNER BID API — what live bidding still waits on (2026-11-20).** Code for Phases 0–3 is built, deployed and committed; none of the rest is code. **NSE UAT credentials and certification** (the AIRAN FINSTOCKS logins are of unknown environment) · **counsel** on partners distributing through our membership and the prior-instruction duty · **the exchange member's written agreement** · **member logins for the pilot IPO** (JPL and ARDEE name Dam Capital / Axis Capital; only AIRAN FINSTOCKS exists, so `resolveBidRoute` refuses every IPO today). Then: the partner's limits in the panel → a live key with an IP allowlist → `PARTNER_BIDS_LIVE=true`.
   - **Decisions still open**: **Sir — whether to vault the raw PAN and bank account in old print rows** (`Application.partnerPayload` stores them as sent; screens show them masked; parked on the operator's instruction 2026-11-20) · whether a partner's PRINT for a PAN should block that partner's live BID for it (it does today: a print is `submitted` and counts in `assertPanFree`) · the exchange **category codes** for partner and consumer bids, unverified against the NSE spec.
