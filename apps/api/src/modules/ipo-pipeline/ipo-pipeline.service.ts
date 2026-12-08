@@ -1,0 +1,530 @@
+import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { PrismaService } from '../../prisma/prisma.service';
+import { tenantContext } from '../../common/tenant-context';
+import { AlertsService } from '../alerts/alerts.service';
+import {
+  companyKey, isSebiBlockPage, parseSebiDetail, parseSebiList, parseSebiStatus, sebiListTotal,
+  type SebiFiling,
+} from './sebi-parse';
+import { applyFiling, applyStatusRow, nearKeys, PIPELINE_STATUSES, type PipelineEventInput, type PipelineFields } from './pipeline-rules';
+import { pdfItems } from './pdf-items';
+import { istToday } from '@investoyard/shared-types';
+
+const SEBI = 'https://www.sebi.gov.in';
+const LIST_URL = (smid: number) => `${SEBI}/sebiweb/home/HomeAction.do?doListing=yes&sid=3&ssid=15&smid=${smid}`;
+const AJAX_URL = `${SEBI}/sebiweb/ajax/home/getnewslistinfo.jsp`;
+const STATUS_LIST_URL = `${SEBI}/sebiweb/home/HomeAction.do?doListing=yes&sid=3&ssid=14&smid=8`;
+const LISTS = { drhp: { smid: 10, smText: 'Draft Offer Documents filed with SEBI' }, rhp: { smid: 11, smText: 'Red Herring Documents filed with ROC' } } as const;
+
+/**
+ * SEBI's firewall blocked four quick requests sent without the page's own
+ * headers on 2026-12-07. So: the headers a browser on SEBI's own page sends,
+ * ONE request at a time with a gap between them, and a block page stops the run
+ * instead of being retried.
+ */
+const HEADERS = {
+  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+  Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+  'Accept-Language': 'en-US,en;q=0.5',
+};
+const GAP_MS = Number(process.env.PIPELINE_GAP_MS ?? 4000);
+const TICK_MS = 30 * 60_000;
+const LIST_EVERY_MS = 3 * 3600_000;
+const STATUS_EVERY_MS = 20 * 3600_000;
+/** detail pages read per run for filings still missing their PDF link */
+const DETAILS_PER_RUN = 30;
+const BACKFILL_DAYS = 730;
+const MAX_PDF_BYTES = 25 * 1024 * 1024;
+const ALERT_KEY = 'pipeline:sebi';
+
+class SebiBlocked extends Error {
+  constructor() { super('SEBI’s firewall answered "Unauthorized Request Blocked" — the run stopped and will try again later.'); }
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const PUBLIC_DOC_KINDS = ['drhp', 'udrhp', 'rhp', 'addendum', 'corrigendum', 'prospectus'];
+const FIELDS: (keyof PipelineFields)[] = [
+  'company', 'status', 'statusOn', 'leadManager', 'issueType', 'preFiling', 'drhpFiledOn', 'receivedOn',
+  'lastCommunicationOn', 'approvedOn', 'withdrawnOn', 'returnedOn', 'rhpFiledOn', 'statusAsOn',
+];
+
+/**
+ * The IPO pipeline (2026-12-07): companies in SEBI's draft-offer process, read
+ * from SEBI's DRHP and RHP lists (every 3 hours) and its weekly processing-
+ * status PDF (checked daily, read only when a new one is published).
+ *
+ * The readers and the merge rules are pure and tested (`sebi-parse.ts`,
+ * `pipeline-rules.ts`); this is the I/O around them. Nothing here downloads a
+ * prospectus — we link to SEBI's own copy.
+ */
+@Injectable()
+export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
+  private readonly log = new Logger('IpoPipeline');
+  private timer?: NodeJS.Timeout;
+  private boot?: NodeJS.Timeout;
+  private busy = false;
+  private lastRequestAt = 0;
+
+  constructor(private prisma: PrismaService, private alerts: AlertsService) {}
+
+  private db(): any { return this.prisma as any; }
+
+  onModuleInit() {
+    // Same gate as the subscription poller: a second process (a boot test)
+    // must not fetch from SEBI or write to the production database.
+    if (process.env.PIPELINE_FETCH_DISABLED === 'true') return;
+    this.boot = setTimeout(() => this.tick().catch((e) => this.log.warn(e.message)), 2 * 60_000);
+    this.boot.unref();
+    this.timer = setInterval(() => this.tick().catch((e) => this.log.warn(e.message)), TICK_MS);
+    this.timer.unref();
+  }
+
+  onModuleDestroy() {
+    if (this.timer) clearInterval(this.timer);
+    if (this.boot) clearTimeout(this.boot);
+  }
+
+  /* ── scheduling ──────────────────────────────────────────────────────── */
+
+  private async lastRun(kinds: string[]) {
+    return tenantContext.runUnscoped(() => this.db().ipoPipelineRun.findFirst({ where: { kind: { in: kinds } }, orderBy: { startedAt: 'desc' } }));
+  }
+
+  /** Every 30 minutes: the history load once, then the lists every 3 hours and the status report daily. */
+  async tick() {
+    if (this.busy) return;
+    await this.linkCatalogue().catch((e) => this.log.warn(`link: ${e.message}`));
+    const backfilled = await tenantContext.runUnscoped(() => this.db().ipoPipelineRun.findFirst({ where: { kind: 'backfill', ok: true } }));
+    if (!backfilled) { await this.run('backfill'); return; }
+    const list = await this.lastRun(['drhp-list', 'rhp-list', 'backfill']);
+    if (!list || Date.now() - new Date(list.startedAt).getTime() > LIST_EVERY_MS) await this.run('lists');
+    const status = await this.lastRun(['status']);
+    if (!status || Date.now() - new Date(status.startedAt).getTime() > STATUS_EVERY_MS) await this.run('status');
+  }
+
+  /** One run, never two at once. Used by the timer and by the admin's "Run now". */
+  async run(kind: 'lists' | 'status' | 'backfill'): Promise<{ started: boolean; reason?: string }> {
+    if (this.busy) return { started: false, reason: 'A fetch is already running.' };
+    this.busy = true;
+    try {
+      if (kind === 'status') await this.runStatus();
+      else await this.runLists(kind === 'backfill' ? BACKFILL_DAYS : 0);
+      return { started: true };
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  /** Start a run in the background (the admin button must not wait a backfill out). */
+  start(kind: 'lists' | 'status' | 'backfill'): { started: boolean; reason?: string } {
+    if (this.busy) return { started: false, reason: 'A fetch is already running.' };
+    void this.run(kind).catch((e) => this.log.warn(`${kind}: ${e.message}`));
+    return { started: true };
+  }
+
+  /* ── HTTP ────────────────────────────────────────────────────────────── */
+
+  private async get(url: string, init: { method?: string; body?: string; referer?: string } = {}): Promise<Response> {
+    const wait = this.lastRequestAt + GAP_MS - Date.now();
+    if (wait > 0) await sleep(wait);
+    this.lastRequestAt = Date.now();
+    const res = await fetch(url, {
+      method: init.method ?? 'GET',
+      headers: {
+        ...HEADERS,
+        Referer: init.referer ?? `${SEBI}/`,
+        ...(init.body ? { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'X-Requested-With': 'XMLHttpRequest' } : {}),
+      },
+      body: init.body,
+      signal: AbortSignal.timeout(60_000),
+    });
+    if (!res.ok) throw new Error(`SEBI answered ${res.status} for ${url}`);
+    return res;
+  }
+
+  private async getText(url: string, init?: { method?: string; body?: string; referer?: string }): Promise<string> {
+    const html = await (await this.get(url, init)).text();
+    if (isSebiBlockPage(html)) throw new SebiBlocked();
+    return html;
+  }
+
+  /** Page `n` (1-based) of a filing list. Page 1 is SEBI's own page; later pages come from its ajax endpoint. */
+  private async listPage(kind: 'drhp' | 'rhp', n: number): Promise<string> {
+    const { smid, smText } = LISTS[kind];
+    if (n === 1) return this.getText(LIST_URL(smid));
+    const body = new URLSearchParams({
+      nextValue: '1', next: 'n', search: '', fromDate: '', toDate: '', fromYear: '', toYear: '', deptId: '-1',
+      sid: '3', ssid: '15', smid: String(smid), ssidhidden: '15', intmid: '-1', sText: 'Filings', ssText: 'Public Issues',
+      smText, doDirect: String(n - 1),
+    }).toString();
+    return this.getText(AJAX_URL, { method: 'POST', body, referer: LIST_URL(smid) });
+  }
+
+  /* ── lists ───────────────────────────────────────────────────────────── */
+
+  /** Read the DRHP and RHP lists: page 1, or back `days` days for the history load. Then fill missing PDF links. */
+  private async runLists(days: number) {
+    const runKind = days ? 'backfill' : null;
+    const backfillRun = runKind ? await this.startRun('backfill') : null;
+    let failed: string | null = null;
+    try {
+      for (const kind of ['drhp', 'rhp'] as const) {
+        const run = backfillRun ?? await this.startRun(`${kind}-list`);
+        const counts = { rows: 0, added: 0, changed: 0 };
+        try {
+          const cutoff = days ? new Date(Date.now() - days * 86400_000).toISOString().slice(0, 10) : null;
+          const keys = await this.allKeys();
+          for (let page = 1; page <= 200; page++) {
+            const html = await this.listPage(kind, page);
+            const rows = parseSebiList(html, kind);
+            if (page === 1 && !rows.length) throw new Error(`The ${kind.toUpperCase()} list page had no rows — SEBI may have changed the page.`);
+            // Oldest first, so a refiling after a withdrawal is applied in order.
+            for (const f of [...rows].reverse()) {
+              if (cutoff && f.filedOn < cutoff) continue;
+              const r = await this.saveFiling(f, kind, keys);
+              counts.rows++;
+              if (r === 'added') counts.added++;
+              if (r === 'changed') counts.changed++;
+            }
+            if (!cutoff || !rows.length || rows[rows.length - 1].filedOn < cutoff) break;
+            const total = page === 1 ? sebiListTotal(html) : null;
+            if (total != null && page * 25 >= total) break;
+          }
+          if (!backfillRun) await this.finishRun(run.id, { ok: true, ...counts });
+          else Object.assign(run, { _rows: (run._rows ?? 0) + counts.rows, _added: (run._added ?? 0) + counts.added, _changed: (run._changed ?? 0) + counts.changed });
+        } catch (e: any) {
+          failed = e.message;
+          if (!backfillRun) await this.finishRun(run.id, { ok: false, ...counts, error: e.message });
+          if (e instanceof SebiBlocked) break;
+        }
+      }
+      if (!failed) await this.fillDetails();
+      await this.linkCatalogue();
+    } catch (e: any) {
+      failed = failed ?? e.message;
+    }
+    if (backfillRun) {
+      await this.finishRun(backfillRun.id, { ok: !failed, rows: backfillRun._rows ?? 0, added: backfillRun._added ?? 0, changed: backfillRun._changed ?? 0, error: failed });
+    }
+    await this.report(failed);
+  }
+
+  private async allKeys(): Promise<Set<string>> {
+    const rows = await tenantContext.runUnscoped(() => this.db().ipoPipeline.findMany({ select: { companyKey: true } }));
+    return new Set(rows.map((r: any) => r.companyKey));
+  }
+
+  /** One filing → the record (created or updated), its document and any status event. */
+  private async saveFiling(f: SebiFiling, listKind: 'drhp' | 'rhp', keys: Set<string>): Promise<'added' | 'changed' | 'same'> {
+    const key = companyKey(f.company);
+    if (!key) return 'same';
+    return tenantContext.runUnscoped(async () => {
+      const db = this.db();
+      const existing = await db.ipoPipeline.findUnique({ where: { companyKey: key } });
+      const known = await db.ipoPipelineDocument.findUnique({ where: { pageUrl: f.pageUrl }, select: { id: true } });
+      if (existing && known) return 'same';
+      const { next, event } = applyFiling(existing, f, listKind);
+      const result = await this.saveRecord(existing, key, next, event, keys);
+      if (!known) {
+        await db.ipoPipelineDocument.create({
+          data: { pipelineId: result.id, kind: f.kind, title: f.title, filedOn: f.filedOn, pageUrl: f.pageUrl, abridgedUrl: f.abridgedUrl },
+        }).catch(() => { /* a filing saved by a concurrent run */ });
+      }
+      return existing ? (result.changed || !known ? 'changed' : 'same') : 'added';
+    });
+  }
+
+  /** Write a record and its event. A new name close to an existing one goes to the review queue. */
+  private async saveRecord(existing: any, key: string, next: PipelineFields, event: PipelineEventInput | null, keys: Set<string>) {
+    const db = this.db();
+    const data: any = {};
+    for (const f of FIELDS) if (!existing || existing[f] !== next[f]) data[f] = next[f];
+    let id: string;
+    if (!existing) {
+      const near = nearKeys(key, keys);
+      const created = await db.ipoPipeline.create({
+        data: { ...data, companyKey: key, reviewReason: near.length ? `Name is close to an existing company (${near.join(', ')}) — same company?` : null },
+      });
+      keys.add(key);
+      id = created.id;
+    } else {
+      id = existing.id;
+      if (Object.keys(data).length) await db.ipoPipeline.update({ where: { id }, data });
+    }
+    if (event) {
+      await db.ipoPipelineEvent.create({
+        data: { pipelineId: id, status: event.status, on: event.on, source: event.source, reportAsOn: event.reportAsOn ?? null, detail: (event.detail ?? null) as any },
+      });
+    }
+    return { id, changed: Object.keys(data).length > 0 };
+  }
+
+  /** Filings still missing their PDF link: open their SEBI page and read it. A few per run, politely. */
+  private async fillDetails() {
+    const docs = await tenantContext.runUnscoped(() => this.db().ipoPipelineDocument.findMany({
+      where: { pdfUrl: null, kind: { in: ['drhp', 'udrhp', 'rhp'] } },
+      orderBy: { filedOn: 'desc' },
+      take: DETAILS_PER_RUN,
+      select: { id: true, pageUrl: true, abridgedUrl: true },
+    }));
+    for (const d of docs) {
+      const html = await this.getText(d.pageUrl);
+      const { pdfUrl, abridgedUrl } = parseSebiDetail(html);
+      // '' marks "looked, none found", so a page without a PDF is not re-read every run.
+      await tenantContext.runUnscoped(() => this.db().ipoPipelineDocument.update({
+        where: { id: d.id },
+        data: { pdfUrl: pdfUrl ?? '', abridgedUrl: d.abridgedUrl ?? abridgedUrl },
+      }));
+    }
+  }
+
+  /* ── the weekly status report ───────────────────────────────────────── */
+
+  private async runStatus() {
+    const run = await this.startRun('status');
+    let failed: string | null = null;
+    try {
+      const listing = await this.getText(STATUS_LIST_URL);
+      const m = /href=['"]([^'"]*processing-status-issues[^'"]*)['"]/i.exec(listing);
+      if (!m) throw new Error('The "Processing Status : Issues" link was not found on SEBI’s page.');
+      const detailUrl = m[1].startsWith('http') ? m[1] : `${SEBI}${m[1]}`;
+      const detail = await this.getText(detailUrl);
+      const pdfUrl = parseSebiDetail(detail).pdfUrl;
+      if (!pdfUrl) throw new Error('The status report page had no PDF.');
+      const seen = await tenantContext.runUnscoped(() => this.db().ipoPipelineRun.findFirst({ where: { kind: 'status', ok: true, sourceUrl: pdfUrl } }));
+      if (seen) {
+        await this.finishRun(run.id, { ok: true, sourceUrl: pdfUrl, asOn: seen.asOn, error: null, note: 'unchanged' });
+        await this.report(null);
+        return;
+      }
+      const res = await this.get(pdfUrl);
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.length > MAX_PDF_BYTES) throw new Error(`The status report is ${buf.length} bytes — larger than expected.`);
+      const report = parseSebiStatus(await pdfItems(buf));
+      // A report with problems is NOT applied: a misread row would move a
+      // company to the wrong status in front of the public.
+      if (report.problems.length) {
+        await this.finishRun(run.id, { ok: false, sourceUrl: pdfUrl, asOn: report.asOn, problems: report.problems, error: `The report could not be read cleanly (${report.problems.length} problem(s)).` });
+        await this.report(`SEBI's status report as on ${report.asOn ?? '?'} could not be read cleanly: ${report.problems.slice(0, 3).join(' ')}`);
+        return;
+      }
+      const keys = await this.allKeys();
+      let added = 0, changed = 0;
+      for (const row of report.rows) {
+        const key = companyKey(row.company);
+        await tenantContext.runUnscoped(async () => {
+          const existing = await this.db().ipoPipeline.findUnique({ where: { companyKey: key } });
+          const { next, event } = applyStatusRow(existing, row, report.asOn);
+          const r = await this.saveRecord(existing, key, next, event, keys);
+          if (!existing) added++; else if (r.changed) changed++;
+        });
+      }
+      await this.finishRun(run.id, { ok: true, rows: report.rows.length, added, changed, sourceUrl: pdfUrl, asOn: report.asOn });
+      await this.linkCatalogue();
+    } catch (e: any) {
+      failed = e.message;
+      await this.finishRun(run.id, { ok: false, error: e.message });
+    }
+    await this.report(failed);
+  }
+
+  /**
+   * Link pipeline companies to their catalogue IPO when the name matches
+   * EXACTLY ONE IPO (on companyKey). Measured 2026-12-07: 183 of 222 'RHP filed'
+   * companies were already in the catalogue — without this they read as
+   * upcoming on the public page. Two names matched two IPOs each and are left
+   * for the operator: a guess here would point a company at the wrong issue.
+   * Never overwrites a link the operator set.
+   */
+  async linkCatalogue(): Promise<number> {
+    const [ipos, recs] = await Promise.all([
+      tenantContext.runUnscoped(() => this.prisma.ipo.findMany({ where: { hidden: false }, select: { id: true, name: true } })),
+      tenantContext.runUnscoped(() => this.db().ipoPipeline.findMany({ where: { ipoId: null }, select: { id: true, companyKey: true } })),
+    ]);
+    const byKey = new Map<string, string[]>();
+    for (const i of ipos) { const k = companyKey(i.name); byKey.set(k, [...(byKey.get(k) ?? []), i.id]); }
+    let n = 0;
+    for (const r of recs as any[]) {
+      const m = byKey.get(r.companyKey);
+      if (m?.length !== 1) continue;
+      await tenantContext.runUnscoped(() => this.db().ipoPipeline.update({ where: { id: r.id }, data: { ipoId: m[0] } }));
+      n++;
+    }
+    return n;
+  }
+
+  /* ── runs and alerts ─────────────────────────────────────────────────── */
+
+  private async startRun(kind: string): Promise<any> {
+    return tenantContext.runUnscoped(() => this.db().ipoPipelineRun.create({ data: { kind } }));
+  }
+
+  private async finishRun(id: string, r: { ok: boolean; rows?: number; added?: number; changed?: number; sourceUrl?: string; asOn?: string | null; problems?: string[]; error?: string | null; note?: string }) {
+    await tenantContext.runUnscoped(() => this.db().ipoPipelineRun.update({
+      where: { id },
+      data: {
+        ok: r.ok, finishedAt: new Date(), rows: r.rows ?? 0, added: r.added ?? 0, changed: r.changed ?? 0,
+        sourceUrl: r.sourceUrl ?? null, asOn: r.asOn ?? null, problems: (r.problems ?? (r.note ? [r.note] : null)) as any,
+        error: r.error ? String(r.error).slice(0, 500) : null,
+      },
+    }));
+  }
+
+  /** A failed run opens one operator alert; the next good run resolves it. */
+  private async report(failed: string | null) {
+    try {
+      if (failed) {
+        await this.alerts.open({ key: ALERT_KEY, kind: 'pipeline-fetch', severity: 'warning', title: 'SEBI IPO pipeline fetch failed', detail: failed.slice(0, 500) });
+      } else {
+        await this.alerts.resolve(ALERT_KEY, 'The next SEBI fetch succeeded.');
+      }
+    } catch (e: any) {
+      this.log.warn(`alert: ${e.message}`);
+    }
+  }
+
+  /* ── reads ───────────────────────────────────────────────────────────── */
+
+  /** The latest status report date we have read. */
+  private async latestAsOn(): Promise<string | null> {
+    const r = await this.lastOk('status');
+    return r?.asOn ?? null;
+  }
+
+  private async lastOk(kind: string) {
+    return tenantContext.runUnscoped(() => this.db().ipoPipelineRun.findFirst({ where: { kind, ok: true }, orderBy: { startedAt: 'desc' } }));
+  }
+
+  private async ipoSymbols(ids: string[]): Promise<Map<string, string>> {
+    return new Map([...(await this.ipoInfo(ids))].map(([id, i]) => [id, i.symbol]));
+  }
+
+  private async ipoInfo(ids: string[]): Promise<Map<string, { symbol: string; openDate: string | null }>> {
+    if (!ids.length) return new Map();
+    const ipos = await tenantContext.runUnscoped(() => this.prisma.ipo.findMany({ where: { id: { in: ids } }, select: { id: true, symbol: true, openDate: true } }));
+    return new Map(ipos.map((i) => [i.id, { symbol: i.symbol, openDate: i.openDate ? i.openDate.toISOString().slice(0, 10) : null }]));
+  }
+
+  /** GET /ipo-pipeline — the public list: not hidden, with SEBI's links. */
+  async publicList() {
+    const rows: any[] = await tenantContext.runUnscoped(() => this.db().ipoPipeline.findMany({
+      where: { hidden: false },
+      orderBy: [{ updatedAt: 'desc' }],
+      include: { documents: { where: { kind: { in: PUBLIC_DOC_KINDS } }, orderBy: { filedOn: 'desc' } } },
+    }));
+    const info = await this.ipoInfo(rows.map((r) => r.ipoId).filter(Boolean));
+    const asOn = await this.latestAsOn();
+    const counts: Record<string, number> = {};
+    for (const s of PIPELINE_STATUSES) counts[s] = 0;
+    for (const r of rows) counts[r.status] = (counts[r.status] ?? 0) + 1;
+    return {
+      asOn,
+      counts,
+      rows: rows.map((r) => ({
+        id: r.id, company: r.company, board: r.board, status: r.status, statusOn: r.statusOn,
+        leadManager: r.leadManager, issueType: r.issueType, preFiling: r.preFiling,
+        drhpFiledOn: r.drhpFiledOn, approvedOn: r.approvedOn, rhpFiledOn: r.rhpFiledOn,
+        withdrawnOn: r.withdrawnOn, returnedOn: r.returnedOn,
+        inLatestReport: !!asOn && r.statusAsOn === asOn,
+        ipoSymbol: r.ipoId ? info.get(r.ipoId)?.symbol ?? null : null,
+        // the catalogue IPO's open date: the page moves an issue that has opened to its own group
+        ipoOpenDate: r.ipoId ? info.get(r.ipoId)?.openDate ?? null : null,
+        documents: r.documents.map((d: any) => ({ kind: d.kind, filedOn: d.filedOn, title: d.title, url: d.pdfUrl || d.pageUrl, pageUrl: d.pageUrl, abridgedUrl: d.abridgedUrl })),
+      })),
+    };
+  }
+
+  /**
+   * GET /ipo-pipeline/summary — the home card: counts and the latest approvals,
+   * without the whole list (which runs to well over a thousand companies).
+   */
+  async publicSummary() {
+    const [recs, recent, asOn] = await Promise.all([
+      tenantContext.runUnscoped(() => this.db().ipoPipeline.findMany({ where: { hidden: false }, select: { status: true, ipoId: true } })),
+      tenantContext.runUnscoped(() => this.db().ipoPipeline.findMany({
+        where: { hidden: false, status: 'approved' }, orderBy: { approvedOn: 'desc' }, take: 3,
+        select: { company: true, approvedOn: true },
+      })),
+      this.latestAsOn(),
+    ]);
+    // An issue that has already OPENED is counted as 'opened', never as still
+    // DRHP- or RHP-filed — the same rule the public page groups by.
+    const info = await this.ipoInfo((recs as any[]).map((r) => r.ipoId).filter(Boolean));
+    const today = istToday();
+    const counts: Record<string, number> = { opened: 0 };
+    for (const s of PIPELINE_STATUSES) counts[s] = 0;
+    for (const r of recs as any[]) {
+      const open = r.ipoId ? info.get(r.ipoId)?.openDate : null;
+      if (open && open <= today) counts.opened++;
+      else counts[r.status] = (counts[r.status] ?? 0) + 1;
+    }
+    return { asOn, counts, recentApprovals: recent };
+  }
+
+  /** GET /admin/ipo-pipeline — everything, with the review queue and fetch health. */
+  async adminList(q: { status?: string; q?: string; review?: string; hidden?: string }) {
+    const where: any = {};
+    if (q.status) where.status = String(q.status);
+    if (q.review === '1') where.reviewReason = { not: null };
+    if (q.hidden === '1') where.hidden = true;
+    if (q.q) where.company = { contains: String(q.q).trim(), mode: 'insensitive' };
+    const rows: any[] = await tenantContext.runUnscoped(() => this.db().ipoPipeline.findMany({
+      where, orderBy: [{ updatedAt: 'desc' }], take: 2000,
+      include: { documents: { orderBy: { filedOn: 'desc' } }, _count: { select: { events: true } } },
+    }));
+    const symbols = await this.ipoSymbols(rows.map((r) => r.ipoId).filter(Boolean));
+    const [all, runs, asOn] = await Promise.all([
+      tenantContext.runUnscoped(() => this.db().ipoPipeline.groupBy({ by: ['status'], _count: true })),
+      tenantContext.runUnscoped(() => this.db().ipoPipelineRun.findMany({ orderBy: { startedAt: 'desc' }, take: 12 })),
+      this.latestAsOn(),
+    ]);
+    const review = await tenantContext.runUnscoped(() => this.db().ipoPipeline.count({ where: { reviewReason: { not: null } } }));
+    return {
+      asOn,
+      busy: this.busy,
+      counts: Object.fromEntries((all as any[]).map((g) => [g.status, g._count])),
+      review,
+      runs,
+      rows: rows.map((r) => ({ ...r, ipoSymbol: r.ipoId ? symbols.get(r.ipoId) ?? null : null, inLatestReport: !!asOn && r.statusAsOn === asOn })),
+    };
+  }
+
+  /** GET /admin/ipo-pipeline/detail?id= — one record with its documents and history. */
+  async adminDetail(id: string) {
+    const r: any = await tenantContext.runUnscoped(() => this.db().ipoPipeline.findUnique({
+      where: { id: String(id ?? '') },
+      include: { documents: { orderBy: { filedOn: 'desc' } }, events: { orderBy: { createdAt: 'asc' } } },
+    }));
+    if (!r) throw new NotFoundException('No such pipeline record.');
+    const symbols = await this.ipoSymbols(r.ipoId ? [r.ipoId] : []);
+    return { ...r, ipoSymbol: r.ipoId ? symbols.get(r.ipoId) ?? null : null };
+  }
+
+  /** PATCH /admin/ipo-pipeline/update — link to a catalogue IPO, hide, correct the board, note, clear the review flag. */
+  async adminUpdate(actorId: string, dto: { id: string; ipoSymbol?: string | null; hidden?: boolean; board?: string; note?: string | null; clearReview?: boolean }) {
+    const r: any = await tenantContext.runUnscoped(() => this.db().ipoPipeline.findUnique({ where: { id: String(dto.id ?? '') } }));
+    if (!r) throw new NotFoundException('No such pipeline record.');
+    const data: any = {};
+    if (dto.ipoSymbol !== undefined) {
+      if (dto.ipoSymbol === null || dto.ipoSymbol === '') data.ipoId = null;
+      else {
+        const ipo = await tenantContext.runUnscoped(() => this.prisma.ipo.findFirst({ where: { symbol: { equals: String(dto.ipoSymbol).trim(), mode: 'insensitive' } }, select: { id: true } }));
+        if (!ipo) throw new BadRequestException(`No IPO with symbol ${dto.ipoSymbol} in the catalogue.`);
+        data.ipoId = ipo.id;
+      }
+    }
+    if (dto.hidden !== undefined) data.hidden = !!dto.hidden;
+    if (dto.board !== undefined) {
+      if (!['mainboard', 'sme'].includes(String(dto.board))) throw new BadRequestException('board must be mainboard or sme.');
+      data.board = dto.board;
+    }
+    if (dto.note !== undefined) data.note = dto.note ? String(dto.note).slice(0, 1000) : null;
+    if (dto.clearReview) data.reviewReason = null;
+    if (!Object.keys(data).length) throw new BadRequestException('Nothing to change.');
+    await tenantContext.runUnscoped(() => this.db().ipoPipeline.update({ where: { id: r.id }, data }));
+    await this.prisma.auditLog.create({
+      data: { action: 'ipo-pipeline.update', actorId, targetType: 'ipo-pipeline', targetId: r.id, targetLabel: r.company, detail: data as any },
+    }).catch(() => { /* best-effort */ });
+    return this.adminDetail(r.id);
+  }
+}

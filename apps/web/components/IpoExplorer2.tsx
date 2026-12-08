@@ -1,4 +1,5 @@
 'use client';
+import { PipelineCard } from './PipelineCard';
 import { useEffect, useMemo, useState } from 'react';
 import { getIpos, type IpoListItem } from '@/lib/api';
 import { IpoCard } from '@/components/IpoCard';
@@ -346,7 +347,8 @@ export function IpoExplorer2({ ipos: initial, lang = 'en' }: { ipos: IpoListItem
             goes with it. A partner's own app band is a separate block behind
             the `showApp` flag and its own `appUrl`. */}
         {view !== 'table' && tenant.isDefault && (
-          <aside className="h2-side" aria-label="Our mobile app">
+          <aside className="h2-side" aria-label="IPO pipeline and our mobile app">
+            <PipelineCard />
             <AppTeaser />
           </aside>
         )}

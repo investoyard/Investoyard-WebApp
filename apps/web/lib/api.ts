@@ -47,7 +47,7 @@ export interface IpoFull extends Omit<IpoDetail, 'subscription'> {
 // static build — so at build (no `window`) a relative base is resolved against a local
 // origin (API_INTERNAL_ORIGIN, default http://localhost:3000) so the exported pages are
 // generated from live DB data. Set an absolute NEXT_PUBLIC_API_URL to bypass this.
-const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3000/api';
+export const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3000/api';
 export function apiUrl(path: string): string {
   // Server-only branch (dead-code-eliminated from the client bundle). At build the
   // static export fetches from the LOCAL live API so pages get real DB data even when
@@ -399,6 +399,11 @@ export async function getArchive(q: {
  * already cached by Next's own fetch cache, so there is nothing to win.
  */
 let iposShared: Promise<IpoListItem[]> | null = null;
+
+/** The IPO pipeline, baked at build time for the public page (the page re-fetches it live). Empty when the API is down. */
+export async function getPipeline(): Promise<import('./pipeline').PipelineList> {
+  return safeGet('/ipo-pipeline', { asOn: null, counts: {}, rows: [] });
+}
 
 export async function getIpos(): Promise<IpoListItem[]> {
   // API returns IpoDetail[] (mapped to the shared contract); enrich each into a card.

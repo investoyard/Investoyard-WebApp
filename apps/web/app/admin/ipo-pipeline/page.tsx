@@ -1,0 +1,241 @@
+'use client';
+/**
+ * Admin → IPO Management → IPO Pipeline (2026-12-07).
+ *
+ * Every company the fetcher has read from SEBI's DRHP/RHP lists and its weekly
+ * processing-status report: where each one stands, its SEBI documents and its
+ * history. The operator links a record to a catalogue IPO once it is entered,
+ * hides a junk entry, and clears the review queue — names the fetcher was not
+ * sure about. Status itself comes from SEBI and is not edited here.
+ */
+import { useCallback, useEffect, useState } from 'react';
+import { useOperator } from '@/lib/operator-context';
+import { operatorCan } from '@/lib/operator';
+import { NoAccess } from '@/components/AdminUI';
+import { PageHead } from '@/components/ui/Form';
+import { Loader } from '@/components/ui/Loader';
+import { useToast } from '@/components/ui/Toast';
+import * as api from '@/lib/tenants-admin';
+import { DOC_LABEL, PIPELINE_STATUS, pipelineDate, type PipelineStatus } from '@/lib/pipeline';
+
+const RUN_LABEL: Record<string, string> = { 'drhp-list': 'DRHP list', 'rhp-list': 'RHP list', status: 'Status report', backfill: 'History load' };
+const when = (d?: string | null) => (d ? new Date(d).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—');
+
+export default function IpoPipelineAdmin() {
+  const me = useOperator();
+  const toast = useToast();
+  const canManage = operatorCan(me, 'ipos.manage');
+  const [data, setData] = useState<any | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [status, setStatus] = useState('');
+  const [q, setQ] = useState('');
+  const [review, setReview] = useState(false);
+  const [open, setOpen] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      setErr(null);
+      setData(await api.fetchPipelineAdmin({ ...(status ? { status } : {}), ...(q.trim() ? { q: q.trim() } : {}), ...(review ? { review: '1' } : {}) }));
+    } catch (e: any) { setErr(e.message); }
+  }, [status, q, review]);
+
+  useEffect(() => { const t = setTimeout(load, 250); return () => clearTimeout(t); }, [load]);
+
+  const run = async (kind: 'lists' | 'status' | 'backfill') => {
+    try {
+      const r = await api.runPipeline(kind);
+      toast.push(r.started ? 'Fetch started — it runs in the background. Refresh in a minute.' : (r.reason ?? 'Not started.'), r.started ? 'ok' : 'err');
+    } catch (e: any) { toast.push(e.message, 'err'); }
+  };
+
+  if (!operatorCan(me, 'ipos.view')) return <NoAccess />;
+
+  const counts: Record<string, number> = data?.counts ?? {};
+  const total = Object.values(counts).reduce((a, b) => a + b, 0);
+
+  return (
+    <div>
+      <PageHead
+        title="IPO Pipeline"
+        sub={`Companies in SEBI's draft-offer process, read from SEBI's DRHP/RHP lists every 3 hours and its weekly status report${data?.asOn ? ` (latest: as on ${pipelineDate(data.asOn)})` : ''}.`}
+      />
+
+      {err && <div className="banner bad" style={{ marginBottom: 12 }}><span>{err}</span></div>}
+
+      <div className="card" style={{ marginBottom: 16 }}>
+        <div className="card-head">
+          <h3>Fetch health</h3>
+          {canManage && (
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button className="btn btn-secondary btn-sm" onClick={() => run('lists')} disabled={data?.busy}>Fetch lists now</button>
+              <button className="btn btn-secondary btn-sm" onClick={() => run('status')} disabled={data?.busy}>Check status report</button>
+            </div>
+          )}
+        </div>
+        <div style={{ overflowX: 'auto' }}>
+          <table className="table">
+            <thead><tr><th>Run</th><th>Started</th><th>Result</th><th>Read</th><th>Added</th><th>Changed</th><th>Note</th></tr></thead>
+            <tbody>
+              {(data?.runs ?? []).slice(0, 8).map((r: any) => (
+                <tr key={r.id}>
+                  <td>{RUN_LABEL[r.kind] ?? r.kind}{r.asOn ? <span className="muted"> · as on {pipelineDate(r.asOn)}</span> : null}</td>
+                  <td>{when(r.startedAt)}</td>
+                  <td>{!r.finishedAt ? <span className="st mut">Running</span> : r.ok ? <span className="st ok">OK</span> : <span className="st bad">Failed</span>}</td>
+                  <td className="mono">{r.rows}</td>
+                  <td className="mono">{r.added}</td>
+                  <td className="mono">{r.changed}</td>
+                  <td style={{ maxWidth: 420, whiteSpace: 'normal', fontSize: 12.5 }}>{r.error ?? (Array.isArray(r.problems) ? r.problems.join(' ') : '')}</td>
+                </tr>
+              ))}
+              {data && !data.runs?.length && <tr><td colSpan={7} className="muted">No fetch has run yet. The first one starts two minutes after the API starts.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div className="filter-row" style={{ alignItems: 'flex-end', flexWrap: 'wrap' }}>
+        <div className="field" style={{ minWidth: 220 }}>
+          <label>Status</label>
+          <select className="input" value={status} onChange={(e) => setStatus(e.target.value)}>
+            <option value="">All ({total})</option>
+            {(Object.keys(PIPELINE_STATUS) as PipelineStatus[]).map((s) => (
+              <option key={s} value={s}>{PIPELINE_STATUS[s].label} ({counts[s] ?? 0})</option>
+            ))}
+          </select>
+        </div>
+        <div className="field" style={{ flex: 1, minWidth: 220, maxWidth: 380 }}>
+          <label>Company</label>
+          <input className="input" placeholder="Search a company" value={q} onChange={(e) => setQ(e.target.value)} />
+        </div>
+        <div className="field">
+          <label>&nbsp;</label>
+          <button className={`btn btn-sm ${review ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setReview((v) => !v)}>
+            Needs review ({data?.review ?? 0})
+          </button>
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="card-head"><h3>Companies</h3><span className="count-badge">{data?.rows?.length ?? 0}</span></div>
+        {!data ? <Loader /> : (
+          <div style={{ overflowX: 'auto' }}>
+            <table className="table">
+              <thead><tr><th>Company</th><th>Status</th><th>Since</th><th>DRHP</th><th>Approved</th><th>RHP</th><th>Lead manager</th><th>Catalogue</th></tr></thead>
+              <tbody>
+                {data.rows.map((r: any) => (
+                  <PipelineRowView key={r.id} r={r} open={open === r.id} onToggle={() => setOpen(open === r.id ? null : r.id)} canManage={canManage} onSaved={load} />
+                ))}
+                {!data.rows.length && <tr><td colSpan={8} className="muted">No company matches.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function PipelineRowView({ r, open, onToggle, canManage, onSaved }: { r: any; open: boolean; onToggle: () => void; canManage: boolean; onSaved: () => void }) {
+  const st = PIPELINE_STATUS[r.status as PipelineStatus];
+  return (
+    <>
+      <tr onClick={onToggle} style={{ cursor: 'pointer' }} className={open ? 'is-open' : ''}>
+        <td style={{ whiteSpace: 'normal', minWidth: 220 }}>
+          <b>{r.company}</b>
+          {r.preFiling && <span className="st brand" style={{ marginLeft: 6 }}>Pre-filing</span>}
+          {r.reviewReason && <span className="st warn" style={{ marginLeft: 6 }}>Review</span>}
+          {r.hidden && <span className="st mut" style={{ marginLeft: 6 }}>Hidden</span>}
+          {!r.inLatestReport && ['under_review', 'query_raised', 'exchange_approval_awaited', 'other_regulator_awaited', 'on_hold'].includes(r.status)
+            && <span className="st mut" style={{ marginLeft: 6 }} title="Not in SEBI's latest status report">Not in latest report</span>}
+        </td>
+        <td><span className={`ppl-chip t-${st?.tone ?? 'muted'}`}>{st?.label ?? r.status}</span></td>
+        <td>{pipelineDate(r.statusOn)}</td>
+        <td>{pipelineDate(r.drhpFiledOn)}</td>
+        <td>{pipelineDate(r.approvedOn)}</td>
+        <td>{pipelineDate(r.rhpFiledOn)}</td>
+        <td style={{ whiteSpace: 'normal', maxWidth: 220, fontSize: 12.5 }}>{r.leadManager ?? '—'}</td>
+        <td>{r.ipoSymbol ? <a href={`/admin/catalog/view?symbol=${r.ipoSymbol}`} onClick={(e) => e.stopPropagation()}>{r.ipoSymbol}</a> : <span className="muted">—</span>}</td>
+      </tr>
+      {open && (
+        <tr><td colSpan={8} style={{ background: 'var(--bg-2)' }}><PipelineDetail id={r.id} canManage={canManage} onSaved={onSaved} /></td></tr>
+      )}
+    </>
+  );
+}
+
+function PipelineDetail({ id, canManage, onSaved }: { id: string; canManage: boolean; onSaved: () => void }) {
+  const toast = useToast();
+  const [d, setD] = useState<any | null>(null);
+  const [symbol, setSymbol] = useState('');
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    api.fetchPipelineDetail(id).then((x) => { setD(x); setSymbol(x.ipoSymbol ?? ''); setNote(x.note ?? ''); }).catch((e) => toast.push(e.message, 'err'));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id]);
+
+  const save = async (patch: Record<string, unknown>, done: string) => {
+    setBusy(true);
+    try {
+      const x = await api.updatePipeline({ id, ...patch } as any);
+      setD(x); setSymbol(x.ipoSymbol ?? ''); setNote(x.note ?? '');
+      toast.push(done, 'ok');
+      onSaved();
+    } catch (e: any) { toast.push(e.message, 'err'); } finally { setBusy(false); }
+  };
+
+  if (!d) return <Loader />;
+  return (
+    <div style={{ display: 'grid', gap: 14, padding: '8px 4px', whiteSpace: 'normal' }}>
+      {d.reviewReason && <div className="banner warn"><span>{d.reviewReason}</span></div>}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 14 }}>
+        <div>
+          <h4 style={{ margin: '0 0 6px' }}>SEBI documents</h4>
+          {d.documents.length ? (
+            <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13 }}>
+              {d.documents.map((doc: any) => (
+                <li key={doc.id}>
+                  {pipelineDate(doc.filedOn)} · {DOC_LABEL[doc.kind] ?? doc.kind} ·{' '}
+                  <a href={doc.pdfUrl || doc.pageUrl} target="_blank" rel="noopener noreferrer">{doc.pdfUrl ? 'PDF' : 'SEBI page'} ↗</a>
+                  {doc.abridgedUrl && <> · <a href={doc.abridgedUrl} target="_blank" rel="noopener noreferrer">Abridged ↗</a></>}
+                </li>
+              ))}
+            </ul>
+          ) : <p className="muted" style={{ margin: 0, fontSize: 13 }}>{d.preFiling ? 'Pre-filed confidentially — no public DRHP yet.' : 'No filing read yet.'}</p>}
+          <p className="muted" style={{ fontSize: 12.5, margin: '8px 0 0' }}>
+            {[d.issueType, d.receivedOn ? `received by SEBI ${pipelineDate(d.receivedOn)}` : null, d.lastCommunicationOn ? `last SEBI communication ${pipelineDate(d.lastCommunicationOn)}` : null].filter(Boolean).join(' · ')}
+          </p>
+        </div>
+        <div>
+          <h4 style={{ margin: '0 0 6px' }}>History</h4>
+          <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13 }}>
+            {d.events.map((e: any) => (
+              <li key={e.id}>{pipelineDate(e.on)} · {PIPELINE_STATUS[e.status as PipelineStatus]?.label ?? e.status} <span className="muted">({e.source === 'sebi-status' ? `status report as on ${pipelineDate(e.reportAsOn)}` : e.source === 'sebi-list' ? 'SEBI filing list' : 'admin'})</span></li>
+            ))}
+          </ul>
+        </div>
+      </div>
+      {canManage && (
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+          <div className="field" style={{ margin: 0 }}>
+            <label>Catalogue IPO symbol</label>
+            <input className="input" style={{ width: 180 }} value={symbol} onChange={(e) => setSymbol(e.target.value.toUpperCase())} placeholder="e.g. ATOMBERG" />
+          </div>
+          <button className="btn btn-secondary btn-sm" disabled={busy} onClick={() => save({ ipoSymbol: symbol.trim() || null }, symbol.trim() ? 'Linked to the catalogue IPO.' : 'Link removed.')}>
+            {symbol.trim() ? 'Link' : 'Unlink'}
+          </button>
+          <div className="field" style={{ margin: 0, flex: 1, minWidth: 220 }}>
+            <label>Note (admin only)</label>
+            <input className="input" value={note} onChange={(e) => setNote(e.target.value)} />
+          </div>
+          <button className="btn btn-secondary btn-sm" disabled={busy} onClick={() => save({ note: note.trim() || null }, 'Note saved.')}>Save note</button>
+          <button className="btn btn-secondary btn-sm" disabled={busy} onClick={() => save({ hidden: !d.hidden }, d.hidden ? 'Shown on the public page again.' : 'Hidden from the public page.')}>
+            {d.hidden ? 'Show on public page' : 'Hide from public page'}
+          </button>
+          {d.reviewReason && <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => save({ clearReview: true }, 'Review cleared.')}>Mark reviewed</button>}
+        </div>
+      )}
+    </div>
+  );
+}

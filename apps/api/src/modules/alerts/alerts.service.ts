@@ -19,7 +19,7 @@ import { tenantContext } from '../../common/tenant-context';
  * when it resolves — never in between.
  */
 export type AlertSeverity = 'critical' | 'warning';
-export type AlertKind = 'login-rejected' | 'login-failing' | 'feed-stopped' | 'no-reservation';
+export type AlertKind = 'login-rejected' | 'login-failing' | 'feed-stopped' | 'no-reservation' | 'pipeline-fetch';
 export interface AlertInput { key: string; kind: AlertKind; severity: AlertSeverity; title: string; detail: string }
 
 /** Operator decision 2026-11-23. Editable in System Settings → Provider Keys → Operator alerts. */

@@ -81,7 +81,7 @@ iisnode locks `dist` + the Prisma engine DLL while the pool runs. **User** stops
   - **A cwd-relative secret makes the WORKING DIRECTORY part of your auth story.** Three keys, three cwds, three different answers to "can this credential be opened" — and the one that works is the one nothing documents as load-bearing. When a decrypt fails, test every cwd before concluding the ciphertext is lost.
 - **`dist` IS NOT A DISPOSABLE BUILD DIRECTORY — it holds LIVE OPERATOR DATA.** `UPLOAD_DIR` defaults to `join(process.cwd(), 'uploads')` (`upload.module.ts`) and under iisnode `process.cwd()` is the entry script's folder, so every DRHP, ASBA template, logo, registrar file and allotment archive lives in **`apps/api/dist/uploads`** — 107 entries as of 2026-09-28, plus `allotment-archive`, `ipo-import` and `catalog-update`. **Never `rm -rf dist`.** Compile straight over it with `tsc --outDir dist`; tsc overwrites what it emits and leaves everything else alone. Attempted on 2026-09-28 and only the IIS worker's file ownership stopped it — every `uploads/` and `iisnode/` path returned *Permission denied* while the compiled JS, which the operator DOES own, was deleted. Recovery was one `tsc` away, but with looser permissions that command destroys the upload store. It is also the real reason the turbo-build warning above matters: nest's clean step targets the same directory.
 - Seed is CLEAN-SLATE — never run against prod. Use `npm run ensure-roles` for additive role changes.
-- **ALWAYS boot-test before handing the build back**: **`SUBSCRIPTION_POLL_DISABLED=true ALERTS_DISABLED=true BID_POST_DISABLED=true WEBHOOKS_DISABLED=true PORT=3999 node dist/main.js`** and look for "Nest application successfully started". `tsc` passing proves NOTHING about dependency injection
+- **ALWAYS boot-test before handing the build back**: **`SUBSCRIPTION_POLL_DISABLED=true ALERTS_DISABLED=true BID_POST_DISABLED=true WEBHOOKS_DISABLED=true PIPELINE_FETCH_DISABLED=true PORT=3999 node dist/main.js`** and look for "Nest application successfully started". `tsc` passing proves NOTHING about dependency injection
   - **Set all FOUR env flags, and that is not tidiness** (learned 2026-10-07 for the first two; the bid sender and the webhook sender joined on 2026-11-20 — a second process must never send bids or webhooks from the production database). Without them the boot test starts a SECOND subscription poller against the production database — benign only while the pool is stopped, and the `dist-check` pattern boot-tests while the pool is UP, which during market hours means two pollers doing `deleteMany` + `createMany` on the same rows.
   - **It also logs `[SubscriptionPoll] Unsupported state or unable to authenticate data` every 10 s, and that is a BOOT-TEST ARTEFACT, not a fault.** It is Node's GCM auth-tag failure: the process's cwd is `apps/api`, so the legacy vault path resolves to `apps/api/.pii-vault.key` — **key #2, the one that decrypts nothing** — and the exchange rail credential will not open. **The live poller is unaffected**; the way to prove that is a recent `subscriptionAsOf`, not the boot log (RKFAL was polled three minutes before the test that produced this warning). So the boot test **cannot exercise the rail-credential path at all** — it proves DI and routing, which is what it is for.
   - **Grep the boot output for the success line specifically, not `head -5`.** Redis's *"highly recommended to use a minimum Redis version of 6.2.0"* notices print between the last route and the success line and pushed it out of view once, which read as a failed boot. — a controller injecting a service whose module wasn't imported fails at BOOT and takes down **every** endpoint with a 500, not just the new route. That happened (`TemplateTestController` → `WhatsappService`, `WhatsappModule` not imported; it is not `@Global`).
@@ -803,6 +803,103 @@ cd apps/mobile && npx tsc --noEmit                 # mobile typecheck
   - the startup check;
   - live after deploy: modify and lookup answer 401 without a key against a 404 control.
 - **Multiple bids per application (Bid 1–3) are ON HOLD** until the operator has spoken to Sir. The plan is recorded in this conversation's history, not here.
+
+## The IPO pipeline — DRHP filed to RHP, from SEBI (2026-12-07)
+
+**Sir's ask (a Gujarati technical PDF, "DRHP and RHP automatic fetching and website integration"):** show upcoming Mainboard/SME IPOs with their status (Filed, Approved…) and their documents, on the front site and in admin.
+
+**Operator decisions (2026-12-07):**
+- mainboard first, from SEBI; SME later;
+- show **"SEBI Approved"**, with what it really means beside it;
+- link to SEBI's own PDFs, never download them;
+- load the last 2 years of history;
+- attach documents to catalogue IPOs only when the operator clicks.
+
+**The document's Python script was not used**: Python is not installed on this box. The same flow (schedule, fetch, skip duplicates, store, API, front end) is built in Node inside the API.
+
+### What SEBI gives us, measured
+- **The DRHP list** (`HomeAction.do?doListing=yes&sid=3&ssid=15&smid=10`) — 2,297 filings, 25 per page.
+- **The RHP list** (`smid=11`) — 1,312 filings.
+- **Page 2 onwards** is SEBI's own ajax call: a POST to `/sebiweb/ajax/home/getnewslistinfo.jsp` with **`doDirect` = page index FROM 0** (`doDirect=1` is page 2 — measured).
+- **A filing's detail page** holds the PDF in an iframe (`…/web/?file=…/attachdocs/….pdf`).
+- **THE STATUS COMES FROM SEBI'S WEEKLY "Processing Status : Issues" PDF** (listing `sid=3&ssid=14&smid=8`). It has six sections, mapped to our statuses:
+  - I `under_review`;
+  - II `query_raised` — clarifications sought, lead manager's reply awaited;
+  - III `exchange_approval_awaited`;
+  - IV `other_regulator_awaited`;
+  - V `on_hold` — observations in abeyance;
+  - VI the week's outcomes, each with its date: `approved` (observations issued), `withdrawn`, `returned`.
+  - **Section VI covers ONLY THAT WEEK**, so the PDF must be read every week and the history kept by us; an approval in a week we missed is lost.
+  - On 4 Dec 2026 the sections held 47 · 44 · 4 · 0 · 1 · 2, and 14 of the companies were on the confidential pre-filing route (name public, no DRHP).
+- **The "Daily Status" sheet is behind a Zoho sign-in — unusable.**
+- **NSE moved its public API to `www.nseindia.in`.** `nseindia.com` answers 301 to it, and `/api/all-upcoming-issues?category=ipo` works there once a session cookie is set. It only lists issues that already have dates.
+- **BSE (and BSE SME) is blocked from this server: `api.bseindia.com` answers 403**, the same Akamai block as subscription data.
+
+### SEBI'S FIREWALL BLOCKS QUICK REQUESTS — and it happened while probing
+- **Four ajax requests in a few seconds, without the page's headers, came back as "Unauthorized Request Blocked"** (outbound address 103.107.27.34 — not the inbound .38).
+- **So the fetcher behaves like SEBI's own page**: browser-like headers, a Referer, ONE request at a time, **4 s between requests** (`PIPELINE_GAP_MS`).
+- **A block page STOPS the run and opens an operator alert. It is never retried in a loop**, which would turn a slow-down into a ban.
+
+### The code
+- **`apps/api/src/modules/ipo-pipeline/`.**
+- **`sebi-parse.ts` — pure readers, tested against the real files in `__fixtures__`** (25 tests).
+  - **The list pages**: the full page and the ajax page differ, so each quirk has its own handling:
+    - **the full page never closes the title cell** (`…</a></a></tr>`), so a cell ends at `</td>` OR `</tr>` — without that every match swallowed the next row and only 12 of 25 rows came through;
+    - **the title comes from the VISIBLE link text** after `class="points">`, never the title attribute, which holds a nested `<a>` with its own quotes and `>`.
+    - **Filing type is found by its words, not its separator**: titles use " – ", "- ", "_", " : " and nothing at all. A title with no type words takes its list's type.
+  - **`parseSebiStatus` reads the PDF as POSITIONED ITEMS, never lines**:
+    - a lead manager wraps above and below its row, so a row is the band between the midpoints to its neighbours' serial numbers;
+    - **each table's columns come from its own header row**, because Section VI is laid out differently from I–V;
+    - **serial numbers must run 1..n in every section**, or the report is flagged — a missed row would otherwise read as a company leaving SEBI.
+  - **`companyKey`** matches one company across sources (case, punctuation, Ltd/Limited, the PDF's own typos like "Limitd").
+- **`pipeline-rules.ts`** — how a filing or a status row changes a record (15 tests):
+  - a DRHP filed after a withdrawal is a refiling;
+  - an RHP filed on or after the date a status row speaks for is never undone by that row;
+  - a new name within two edits of an existing one goes to the review queue — never merged automatically.
+- **`ipo-pipeline.service.ts`** — the I/O around them. A timer every 30 minutes:
+  - the history load once (730 days, both lists);
+  - then the lists every 3 hours (page 1);
+  - then the status listing daily. A status PDF already read (`IpoPipelineRun.sourceUrl`) is not read again.
+  - **A status report with ANY parse problem is NOT applied** (a misread row would move a company to the wrong status in public) and opens an alert instead.
+  - **PDF links are filled 30 detail pages per run**, oldest backlog last. `pdfUrl = ''` means "looked, none", so a page without a PDF is not re-read every run.
+- **The fifth boot-test flag: `PIPELINE_FETCH_DISABLED=true`**, beside the other four, so a second API process never fetches from SEBI or writes the pipeline tables.
+- **New operator alert kind `pipeline-fetch`** (key `pipeline:sebi`): opened by a failed run, resolved by the next good one.
+- **Tables**: `IpoPipeline` (one per company, `companyKey` unique), `IpoPipelineDocument` (`pageUrl` unique), `IpoPipelineEvent`, `IpoPipelineRun`.
+  - **Deliberately separate from `Ipo`**: these companies are months from opening and must never reach the IPO lists, the stage engine or partner feeds.
+  - **Every date is India-date TEXT `YYYY-MM-DD`**, like `BotVisit.day` — no timezone can move it.
+- **Routes**: public `GET /ipo-pipeline` and `GET /ipo-pipeline/summary`. Admin `GET /admin/ipo-pipeline`, `…/detail?id=`, `PATCH …/update`, `POST …/run` (`ipos.view` to read, `ipos.manage` to change).
+
+### The website
+- **`/ipos/pipeline`** (`components/PipelineHub.tsx`): baked at build time for search engines and re-fetched in the browser.
+  - status groups with counts, search, SEBI document links;
+  - the source note: "SEBI Approved" means observations issued, not an endorsement.
+- **Home rail card** (`PipelineCard.tsx`, our own site only): reads the small summary route, and renders nothing rather than a card of zeros.
+- **Links**: header menu ("IPO Pipeline"), footer IPOs column, sitemap (`/ipos/pipeline/` 0.6 daily).
+- **Outline chips (`.ppl-chip.t-*`), deliberately not the filled IPO stage colours**, which are a legend reserved for live stages. The amber chip uses `--gold-ink`: `--warn` (#b07d00) is too light for small text on white.
+- **Admin → IPO Management → IPO Pipeline** (`app/admin/ipo-pipeline/page.tsx`):
+  - fetch health with "Fetch lists now" / "Check status report";
+  - status filter, search and the review queue;
+  - per company: documents, history, link to a catalogue IPO by symbol, hide from the public page, admin note.
+  - **Status is SEBI's and is not edited here.**
+
+### Linking to the catalogue, and the half-loaded restart
+- **`linkCatalogue()` links a pipeline company to its catalogue IPO when `companyKey(Ipo.name)` matches EXACTLY ONE IPO.** It runs on every tick and after every run, and never overwrites a link the operator set.
+  - **Why it matters**: measured right after the history load, **183 of 222 'RHP filed' companies (and 21 'DRHP filed') were already IPOs in our catalogue**, and would have read as upcoming.
+  - The first pass linked 202.
+  - **Two names matched two IPOs each and are left for the operator.**
+- **An issue whose linked IPO has opened goes to its own 'Opened' group**: on the page (`pipelineGroupOf` / `pipelineOpened` in `lib/pipeline.ts`) and in the summary counts. DRHP filed / RHP filed therefore show only what is still upcoming (41 RHP filed after linking, from 222).
+- **The page takes the BUILD's day as a prop (`builtOn`) for its first render** and reads the real day in an effect. Reading the clock during render would differ from the static HTML on any later day, which is the hydration fault this file already records (#423).
+- **COMPILING INTO `dist` WHILE THE POOL IS UP RESTARTS THE WORKER MID-COMPILE.** `main.js` is a watched file, so iisnode restarts the moment it is rewritten, and the worker can load a MIX of old and new files.
+  - **Seen 2026-12-07**: the pool had not actually stopped, and the new summary route answered **500** on the live API while the identical files served it fine on the startup copy.
+  - **`touch apps/api/web.config` once the compile has finished** restarted it cleanly, and the route answered 200.
+  - **Check `/api/health` answers 503 before compiling**; a 200 means the pool is still running.
+
+### Not done yet
+- **SME**: NSE Emerge draft filings — the endpoint is still to be found; BSE SME is blocked.
+- The journey timeline on a linked IPO's detail page.
+- Attaching DRHP/RHP to a catalogue IPO on the operator's click.
+- An email when a company gets SEBI approval.
+- A mobile tile.
 
 ## Open items
 - **PARTNER API — the partner's 2026-12-07 asks**: the application lookup and the one-call modify (lots, price, UPI, demat, PAN, name; NSE timestamp now kept and sent back) are LIVE. **Multiple bids (Bid 1–3) are on hold** until the operator has spoken to Sir. See *The application lookup* and *One modify for lots, price, UPI, demat, PAN and name*.

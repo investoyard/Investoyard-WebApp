@@ -120,6 +120,7 @@ export function NavLive({ langQuery = '' }: { langQuery?: string }) {
     // navigation rather than market data, so these belong beside the filters
     { href: `/allotment${q}`, label: 'Allotment', n: undefined },
     { href: `/calendar${q}`, label: 'Calendar', n: sig && sig.todayEvents > 0 ? sig.todayEvents : undefined },
+    { href: `/ipos/pipeline${q}`, label: 'IPO Pipeline', n: undefined },
   ];
 
   const ipoPanel = sig && (
@@ -220,7 +221,8 @@ export function NavLive({ langQuery = '' }: { langQuery?: string }) {
                 dropdown to find them in, and a sheet can afford the rows. */}
             {[...hubs.map((hb) => ({ href: hb.href, label: hb.label })),
               { href: '/allotment', label: 'Allotment' },
-              { href: '/calendar', label: 'Calendar' }].map((hb) => (
+              { href: '/calendar', label: 'Calendar' },
+              { href: '/ipos/pipeline', label: 'IPO Pipeline' }].map((hb) => (
               <a key={hb.href} href={`${hb.href}${q}`} className="nv-sheetlink">{hb.label}</a>
             ))}
             {items.map((it) => (

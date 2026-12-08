@@ -1676,3 +1676,115 @@ model BotVisit {
   @@unique([day, path, bot])
   @@index([day])
 }
+
+/// IPO pipeline (2026-12-07): companies in SEBI's draft-offer process, read
+/// from SEBI's DRHP/RHP lists and its weekly processing-status PDF.
+/// Kept OUT of `Ipo` on purpose: most of these are months from opening and must
+/// never reach the IPO lists, the stage engine or partner feeds. `ipoId` links a
+/// record to the catalogue once the IPO is entered there.
+/// Every day here is an India date as text, YYYY-MM-DD, like BotVisit.day —
+/// no timezone can move it.
+model IpoPipeline {
+  id                  String   @id @default(uuid())
+  /// the name as SEBI last wrote it
+  company             String
+  /// the matching key (companyKey in sebi-parse.ts) — one record per company
+  companyKey          String   @unique
+  /// mainboard | sme (SEBI processes mainboard; SME files with the exchanges)
+  board               String   @default("mainboard")
+  /// drhp_filed | under_review | query_raised | exchange_approval_awaited |
+  /// other_regulator_awaited | on_hold | approved | withdrawn | returned | rhp_filed
+  status              String
+  /// the day the current status took effect, as far as SEBI tells us
+  statusOn            String?
+  leadManager         String?
+  issueType           String?
+  /// filed through SEBI's confidential pre-filing route: name public, no DRHP yet
+  preFiling           Boolean  @default(false)
+  drhpFiledOn         String?
+  /// SEBI's "date of receipt" in the status report
+  receivedOn          String?
+  lastCommunicationOn String?
+  /// observations issued
+  approvedOn          String?
+  withdrawnOn         String?
+  returnedOn          String?
+  rhpFiledOn          String?
+  /// the "as on" date of the last status report this record appeared in
+  statusAsOn          String?
+  /// the catalogue IPO, once entered
+  ipoId               String?
+  /// hidden from the public page (junk entry, wrong company)
+  hidden              Boolean  @default(false)
+  /// set when the fetcher was unsure (e.g. a name close to another record's) —
+  /// the admin review queue is every record with a reason here
+  reviewReason        String?
+  note                String?
+  createdAt           DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime @updatedAt @db.Timestamptz(3)
+
+  documents IpoPipelineDocument[]
+  events    IpoPipelineEvent[]
+
+  @@index([status])
+  @@index([ipoId])
+}
+
+/// One SEBI filing: DRHP, UDRHP, addendum, corrigendum, RHP… `pageUrl` is SEBI's
+/// page for it and is unique, so a filing is never stored twice. We link to
+/// SEBI's own PDF; nothing is downloaded.
+model IpoPipelineDocument {
+  id          String      @id @default(uuid())
+  pipelineId  String
+  pipeline    IpoPipeline @relation(fields: [pipelineId], references: [id], onDelete: Cascade)
+  /// drhp | udrhp | addendum | corrigendum | rhp | prospectus | notice | other
+  kind        String
+  title       String
+  filedOn     String
+  pageUrl     String      @unique
+  pdfUrl      String?
+  abridgedUrl String?
+  createdAt   DateTime    @default(now()) @db.Timestamptz(3)
+
+  @@index([pipelineId])
+}
+
+/// Every status change, dated to the SEBI source it came from.
+model IpoPipelineEvent {
+  id         String      @id @default(uuid())
+  pipelineId String
+  pipeline   IpoPipeline @relation(fields: [pipelineId], references: [id], onDelete: Cascade)
+  status     String
+  /// the day it happened (filing day, observation day, report day)
+  on         String?
+  /// sebi-list | sebi-status | admin
+  source     String
+  /// the status report's "as on" date, when the source is the report
+  reportAsOn String?
+  detail     Json?
+  createdAt  DateTime    @default(now()) @db.Timestamptz(3)
+
+  @@index([pipelineId])
+}
+
+/// One fetch run — the admin screen's health card, and how a status PDF already
+/// read is never read twice (`sourceUrl`).
+model IpoPipelineRun {
+  id         String    @id @default(uuid())
+  /// drhp-list | rhp-list | status | backfill
+  kind       String
+  startedAt  DateTime  @default(now()) @db.Timestamptz(3)
+  finishedAt DateTime? @db.Timestamptz(3)
+  ok         Boolean   @default(false)
+  /// rows read / records added / records changed
+  rows       Int       @default(0)
+  added      Int       @default(0)
+  changed    Int       @default(0)
+  sourceUrl  String?
+  /// the report's "as on" date, for a status run
+  asOn       String?
+  problems   Json?
+  error      String?
+
+  @@index([kind, startedAt])
+}

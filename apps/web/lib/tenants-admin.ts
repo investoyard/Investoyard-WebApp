@@ -1993,7 +1993,7 @@ export const tryPartnerEndpoint = (req: { tenantId?: string; endpoint: string; q
 /* ── Operator alerts (2026-11-23) ─────────────────────────────────────────── */
 export interface OperatorAlert {
   id: string; key: string;
-  kind: 'login-rejected' | 'login-failing' | 'feed-stopped' | 'no-reservation';
+  kind: 'login-rejected' | 'login-failing' | 'feed-stopped' | 'no-reservation' | 'pipeline-fetch';
   severity: 'critical' | 'warning';
   title: string; detail: string;
   openedAt: string; lastSeenAt: string; resolvedAt: string | null;
@@ -2012,3 +2012,14 @@ export interface BotReport {
 }
 export const fetchBotReport = (q: { from?: string; to?: string; path?: string }) =>
   authed<BotReport>(`${API}/admin/metrics/bots?${qstr(q as any)}`, { method: 'GET' });
+
+/* ── IPO pipeline (2026-12-07) ─────────────────────────────────────────── */
+const JSON_HEADERS = { 'Content-Type': 'application/json' };
+export const fetchPipelineAdmin = (q: Record<string, string>) =>
+  authed<any>(`${API}/admin/ipo-pipeline?${new URLSearchParams(q).toString()}`, { method: 'GET' });
+export const fetchPipelineDetail = (id: string) =>
+  authed<any>(`${API}/admin/ipo-pipeline/detail?id=${encodeURIComponent(id)}`, { method: 'GET' });
+export const updatePipeline = (body: { id: string; ipoSymbol?: string | null; hidden?: boolean; board?: string; note?: string | null; clearReview?: boolean }) =>
+  authed<any>(`${API}/admin/ipo-pipeline/update`, { method: 'PATCH', headers: JSON_HEADERS, body: JSON.stringify(body) });
+export const runPipeline = (kind: 'lists' | 'status' | 'backfill') =>
+  authed<{ started: boolean; reason?: string }>(`${API}/admin/ipo-pipeline/run`, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ kind }) });

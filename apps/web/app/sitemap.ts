@@ -42,6 +42,7 @@ const STATIC: Array<[path: string, priority: number, changeFrequency: Entry['cha
   ['/calendar/', 0.7, 'daily'],
   ['/news/', 0.6, 'daily'],
   ['/glossary/', 0.6, 'weekly'],
+  ['/ipos/pipeline/', 0.6, 'daily'],
   ['/ipos/archive/', 0.4, 'weekly'],
   ['/about/', 0.4, 'monthly'],
   ['/faqs/', 0.5, 'monthly'],

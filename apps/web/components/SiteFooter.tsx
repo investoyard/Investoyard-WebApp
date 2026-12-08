@@ -80,6 +80,7 @@ export function SiteFooter() {
           <a href="/">Open now</a>
           <a href="/">Upcoming</a>
           <a href="/">Recently listed</a>
+          <a href="/ipos/pipeline">IPO Pipeline</a>
           <a href="/portfolio">My portfolio</a>
         </div>
 

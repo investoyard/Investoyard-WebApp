@@ -8236,3 +8236,51 @@ a.db-ipo:hover { color: var(--brand); text-decoration: underline; }
   .db-tiles { grid-template-columns: minmax(0, 1fr); }
   .db-tile-n { font-size: 26px; }
 }
+
+/* ── IPO Pipeline (2026-12-07) ─────────────────────────────────────────────
+   Outline chips on purpose: pipeline statuses come BEFORE an IPO is in the
+   catalogue, and the filled stage colours are a legend reserved for live IPO
+   stages — reusing them here would make "SEBI query raised" look like a stage. */
+.ppl-counts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 18px; }
+.ppl-counts > div { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r); padding: 12px 14px; display: flex; flex-direction: column; gap: 2px; }
+.ppl-counts b { font-size: 22px; font-weight: 700; color: var(--text); }
+.ppl-counts span { font-size: 12.5px; color: var(--text-muted); }
+.ppl-filters { align-items: center; }
+.ppl-seg { flex-wrap: wrap; max-width: 100%; }
+.ppl-n { font-weight: 500; opacity: .75; margin-left: 2px; }
+.ppl-search { max-width: 280px; padding: 9px 13px; font-size: 14px; }
+.ppl-table { padding: 4px 20px 14px; }
+.ppl-row { display: grid; grid-template-columns: minmax(0, 1fr) 190px 104px 112px 150px; gap: 12px; align-items: center; padding: 12px 0; border-top: 1px solid var(--border); }
+.ppl-row.ppl-head { border-top: 0; padding: 12px 0 8px; font-size: 12px; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: .04em; }
+.ppl-co { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.ppl-name { font-weight: 600; font-size: 14.5px; color: var(--text); overflow-wrap: anywhere; }
+.ppl-name a { color: var(--brand); }
+.ppl-meta { font-size: 12.5px; color: var(--text-muted); display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.ppl-tag { font-size: 11px; font-weight: 600; color: var(--brand-700); background: var(--brand-50); border-radius: 999px; padding: 1px 8px; }
+.ppl-chip { display: inline-block; font-size: 12px; font-weight: 600; padding: 3px 10px; border-radius: 999px; border: 1px solid currentColor; background: var(--surface); white-space: nowrap; }
+.ppl-chip.t-muted { color: var(--text-muted); }
+.ppl-chip.t-info { color: var(--brand-700); }
+.ppl-chip.t-brand { color: var(--brand); background: var(--brand-50); }
+.ppl-chip.t-warn { color: var(--gold-ink); }
+.ppl-chip.t-ok { color: var(--pos-ink); }
+.ppl-chip.t-bad { color: var(--neg-ink); }
+.ppl-d { font-size: 13px; color: var(--text); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ppl-lbl { display: none; font-style: normal; color: var(--text-muted); margin-right: 6px; }
+.ppl-docs { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 13px; }
+.ppl-docs a { color: var(--brand); font-weight: 600; }
+@media (max-width: 900px) {
+  .ppl-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ppl-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .ppl-row.ppl-head { display: none; }
+  .ppl-lbl { display: inline; }
+  .ppl-search { max-width: none; flex: 1 1 100%; }
+}
+.ppl-card { display: flex; flex-direction: column; gap: 10px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg); padding: 16px; margin-bottom: 14px; color: var(--text); }
+.ppl-card:hover { border-color: var(--brand-200, var(--border-2)); }
+.ppl-card-h { font-family: var(--font-display); font-weight: 650; font-size: 15px; }
+.ppl-card-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.ppl-card-grid > span { display: flex; flex-direction: column; font-size: 11.5px; color: var(--text-muted); line-height: 1.3; }
+.ppl-card-grid b { font-size: 20px; font-weight: 700; color: var(--text); }
+.ppl-card-list { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-muted); border-top: 1px solid var(--border); padding-top: 8px; }
+.ppl-card-list em { font-style: normal; color: var(--text); font-weight: 600; }
+.ppl-card-more { font-size: 13px; font-weight: 600; color: var(--brand); }
