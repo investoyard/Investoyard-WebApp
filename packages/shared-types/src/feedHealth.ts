@@ -50,12 +50,42 @@ export type Exchange = 'nse' | 'bse';
 export type FeedSeenMap = Partial<Record<Exchange, FeedSeen>>;
 
 export type FeedHealth =
-  | { stale: false; reason: 'both-moving' | 'both-quiet' | 'one-exchange-only' | 'nothing-seen' }
+  | { stale: false; reason: 'both-moving' | 'both-quiet' | 'one-exchange-only' | 'nothing-seen' | 'after-close' }
   | { stale: true; exchange: Exchange; stalledMin: number; siblingMin: number };
 
 const minutesSince = (iso: string, now: number): number => {
   const t = Date.parse(iso);
   return Number.isFinite(t) ? Math.max(0, Math.round((now - t) / 60000)) : Number.POSITIVE_INFINITY;
+};
+
+/**
+ * A feed that stopped within this many minutes BEFORE the bidding close is
+ * treated as having stopped at the close: the 60-second poll records a change
+ * up to a minute after the exchange made it, so "16:59" and "17:00" are one
+ * moment here. JPL's real freeze came six minutes before its close.
+ */
+export const FEED_CLOSE_MARGIN_MIN = 2;
+
+/** The issue's bidding day, today, as instants. Both optional. */
+export interface FeedWindow {
+  /** When polling started today. Silence before it does not count. */
+  startMs?: number;
+  /** Today's bidding close. A feed that went quiet after it is not judged. */
+  closeMs?: number;
+}
+
+/** Minutes of silence counted from today's start, not from the last change. */
+const quietMinutes = (iso: string, now: number, startMs?: number): number => {
+  const t = Date.parse(iso);
+  if (startMs == null) return minutesSince(iso, now);
+  const from = Number.isFinite(t) ? Math.max(t, startMs) : startMs;
+  return Math.max(0, Math.round((now - from) / 60000));
+};
+
+const stoppedAfterClose = (iso: string, closeMs?: number): boolean => {
+  if (closeMs == null) return false;
+  const t = Date.parse(iso);
+  return Number.isFinite(t) && t >= closeMs - FEED_CLOSE_MARGIN_MIN * 60000;
 };
 
 /**
@@ -76,24 +106,47 @@ const minutesSince = (iso: string, now: number): number => {
  * A feed that has never been seen while its sibling is alive is NOT reported
  * either: on the first minutes of a bidding day that is simply one exchange
  * answering before the other.
+ *
+ * THE BIDDING DAY, `win` (2026-12-09). Without it, all 40 alerts this rule
+ * raised in its first two weeks were false, in two daily patterns:
+ *
+ *  - AT THE 10:00 OPEN. NSE moves first, and BSE's last change was the evening
+ *    before, so BSE read as silent for 17 hours the moment polling started.
+ *    So silence is counted only from `startMs`, the issue's poll start today:
+ *    a feed that has not moved YET today is "not started", not "stopped".
+ *  - AFTER THE 17:00 CLOSE. The two exchanges keep updating for a few minutes
+ *    to an hour after the close (BSE often until 17:40-17:50) and stop at
+ *    different times. That is normal, so a feed whose last change came after
+ *    the close is not judged. `FEED_CLOSE_MARGIN_MIN` widens that to a feed
+ *    that stopped in the last two minutes before it, which the 60-second poll
+ *    cannot tell apart from one that stopped at the bell.
+ *
+ * The incident this exists for is still caught: on 2026-10-23 BSE stopped at
+ * 18:54, six minutes before JPL's 19:00 close.
  */
-export function feedHealth(seen: FeedSeenMap, now: number = Date.now()): FeedHealth {
+export function feedHealth(seen: FeedSeenMap, now: number = Date.now(), win: FeedWindow = {}): FeedHealth {
   const nse = seen.nse;
   const bse = seen.bse;
   if (!nse && !bse) return { stale: false, reason: 'nothing-seen' };
   if (!nse || !bse) return { stale: false, reason: 'one-exchange-only' };
 
+  /* How recently each side moved — the real time, for the "alive" test. */
   const nMin = minutesSince(nse.at, now);
   const bMin = minutesSince(bse.at, now);
+  /* How long each side has been silent while we were watching TODAY. */
+  const nQuiet = quietMinutes(nse.at, now, win.startMs);
+  const bQuiet = quietMinutes(bse.at, now, win.startMs);
 
   /* The live one has to be CONVINCINGLY live and the other CONVINCINGLY not.
      The gap between the two thresholds is what stops a feed flapping in and
      out of the alert as the clock crosses a single boundary. */
-  if (nMin <= FEED_FRESH_MIN && bMin >= FEED_STALE_MIN) {
-    return { stale: true, exchange: 'bse', stalledMin: bMin, siblingMin: nMin };
+  if (nMin <= FEED_FRESH_MIN && bQuiet >= FEED_STALE_MIN) {
+    if (stoppedAfterClose(bse.at, win.closeMs)) return { stale: false, reason: 'after-close' };
+    return { stale: true, exchange: 'bse', stalledMin: bQuiet, siblingMin: nMin };
   }
-  if (bMin <= FEED_FRESH_MIN && nMin >= FEED_STALE_MIN) {
-    return { stale: true, exchange: 'nse', stalledMin: nMin, siblingMin: bMin };
+  if (bMin <= FEED_FRESH_MIN && nQuiet >= FEED_STALE_MIN) {
+    if (stoppedAfterClose(nse.at, win.closeMs)) return { stale: false, reason: 'after-close' };
+    return { stale: true, exchange: 'nse', stalledMin: nQuiet, siblingMin: bMin };
   }
   return { stale: false, reason: nMin <= FEED_FRESH_MIN && bMin <= FEED_FRESH_MIN ? 'both-moving' : 'both-quiet' };
 }

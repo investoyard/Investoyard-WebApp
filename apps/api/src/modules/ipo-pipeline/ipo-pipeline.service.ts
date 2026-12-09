@@ -582,7 +582,7 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
         ipoSymbol: r.ipoId ? symbols.get(r.ipoId) ?? null : null,
         docUrl: r.documents[0] ? (r.documents[0].pdfUrl || r.documents[0].pageUrl) : null,
       })), ADMIN_PIPELINE_URL);
-      if (mail) await this.alerts.notify(mail.subject, mail.body);
+      if (mail) await this.alerts.notify('pipeline-approval', mail.subject, mail.body);
     } catch (e: any) {
       this.log.warn(`approval email: ${e.message}`);
     }

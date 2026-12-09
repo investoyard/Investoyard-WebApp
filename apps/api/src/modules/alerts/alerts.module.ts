@@ -1,9 +1,15 @@
-import { Controller, Get, Global, Module, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Global, HttpCode, Module, Post, UseGuards } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
+import { IsIn } from 'class-validator';
+import { OPERATOR_ALERT_KINDS, type OperatorAlertKind } from '@investoyard/shared-types';
 import { JwtAuthGuard } from '../../common/jwt-auth.guard';
 import { SuperadminGuard } from '../../common/superadmin.guard';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AlertsService } from './alerts.service';
+
+class AlertTestDto {
+  @IsIn(OPERATOR_ALERT_KINDS as unknown as string[]) kind!: OperatorAlertKind;
+}
 
 /**
  * Operator alerts for the dashboard and the bell. Platform operators only:
@@ -17,6 +23,13 @@ export class AlertsController {
   @Get()
   list() {
     return this.alerts.list();
+  }
+
+  /** "Send test" on the Operator alerts card: one sample email to that alert's saved recipients. */
+  @Post('test')
+  @HttpCode(200)
+  test(@Body() dto: AlertTestDto) {
+    return this.alerts.test(dto.kind);
   }
 }
 

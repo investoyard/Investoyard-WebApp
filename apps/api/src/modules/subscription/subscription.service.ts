@@ -514,6 +514,9 @@ export class SubscriptionService implements OnModuleInit, OnModuleDestroy {
   }> {
     return tenantContext.runUnscoped(async () => {
       const today = this.istParts().ymd;
+      /* Each issue's bidding day TODAY, as instants, for the feed check below. */
+      const t = await this.tuning();
+      const dayBase = Date.parse(`${today}T00:00:00+05:30`);
       const ipos = await this.prisma.ipo.findMany({
         where: { hidden: false, closeDate: { gte: new Date(`${today}T00:00:00.000Z`) } },
         select: {
@@ -541,18 +544,23 @@ export class SubscriptionService implements OnModuleInit, OnModuleDestroy {
          * compute this issue, and one exchange has simply stopped answering.
          * So it is judged BEFORE the skip below, not after it.
          *
-         * NO WINDOW CHECK IS NEEDED, and that is a property of the rule rather
-         * than an omission: `feedHealth` only fires when one exchange changed
-         * within the last few minutes, which cannot happen unless polling is
-         * running. Outside the poll window both sides are stale, the rule
-         * reads "both quiet", and the card stays silent on its own.
+         * IT IS JUDGED AGAINST TODAY'S BIDDING DAY (2026-12-09). Without the
+         * window, all 40 alerts in its first two weeks were false: at the 10:00
+         * open the slower exchange's last change was the evening before, and
+         * after the 17:00 close the two exchanges stop updating minutes apart.
+         * `startMs` is this issue's poll start and `closeMs` its bidding close
+         * (`windowFor`, so JPL's 09:00-19:00 is honoured) — see `feedHealth`.
          */
         /* `day()` rather than `o`: that is declared below the skip, and an
            issue the poller CAN compute never reaches it. */
         const openOn = day(i.openDate);
         if (openOn && openOn <= today) {
           const seen: FeedSeenMap = (extra.feedSeen && typeof extra.feedSeen === 'object') ? extra.feedSeen : {};
-          const health = feedHealth(seen);
+          const w = this.windowFor(i as unknown as OpenIpo, t);
+          const health = feedHealth(seen, Date.now(), {
+            startMs: dayBase + w.fromMin * 60_000,
+            closeMs: dayBase + w.closeMin * 60_000,
+          });
           if (health.stale) {
             staleFeeds.push({
               id: i.id, symbol: i.symbol, name: i.name,

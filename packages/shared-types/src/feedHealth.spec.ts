@@ -3,7 +3,7 @@
    and FAILS `npm run build`, because tsconfig compiles the specs with
    everything else. describe/it/expect come from the globals; import nothing. */
 import {
-  FEED_FRESH_MIN, FEED_STALE_MIN, feedHealth, noteFeedReading, type FeedSeenMap,
+  FEED_CLOSE_MARGIN_MIN, FEED_FRESH_MIN, FEED_STALE_MIN, feedHealth, noteFeedReading, type FeedSeenMap,
 } from './feedHealth';
 
 /* A fixed instant, so nothing here depends on when the suite runs. */
@@ -116,5 +116,56 @@ describe('noteFeedReading — what counts as a change', () => {
 
   it('stays undefined when an empty read is all there has ever been', () => {
     expect(noteFeedReading(undefined, 0, iso)).toBeUndefined();
+  });
+});
+
+describe('feedHealth — only within the bidding day (2026-12-09)', () => {
+  /* Real shapes from the first two weeks, when all 40 alerts were false. */
+  const ist = (s: string) => Date.parse(`${s}+05:30`);
+  const isoAt = (s: string) => new Date(ist(s)).toISOString();
+
+  it('does not fire at the 10:00 open because the other exchange last moved yesterday evening', () => {
+    /* 09 Dec 10:00:22 — NSE in, BSE still showing 08 Dec 17:54. */
+    const seen: FeedSeenMap = { nse: { at: isoAt('2026-12-09T10:00:10'), sh: 10 }, bse: { at: isoAt('2026-12-08T17:54:41'), sh: 20 } };
+    const win = { startMs: ist('2026-12-09T10:00:00'), closeMs: ist('2026-12-09T17:00:00') };
+    expect(feedHealth(seen, ist('2026-12-09T10:00:22'), win).stale).toBe(false);
+    /* Without the window this was the false alarm. */
+    expect(feedHealth(seen, ist('2026-12-09T10:00:22')).stale).toBe(true);
+  });
+
+  it('still fires when one exchange has not moved at all 20 minutes into the day while the other has', () => {
+    const seen: FeedSeenMap = { nse: { at: isoAt('2026-12-09T10:20:30'), sh: 10 }, bse: { at: isoAt('2026-12-08T17:54:41'), sh: 20 } };
+    const win = { startMs: ist('2026-12-09T10:00:00'), closeMs: ist('2026-12-09T17:00:00') };
+    const v = feedHealth(seen, ist('2026-12-09T10:21:00'), win);
+    expect(v).toEqual({ stale: true, exchange: 'bse', stalledMin: 21, siblingMin: 1 });
+  });
+
+  it('does not fire on an exchange that stopped after the 17:00 close', () => {
+    /* 08 Dec 17:24 — BSE last moved 17:04, NSE still updating. */
+    const seen: FeedSeenMap = { nse: { at: isoAt('2026-12-08T17:22:00'), sh: 10 }, bse: { at: isoAt('2026-12-08T17:04:00'), sh: 20 } };
+    const win = { startMs: ist('2026-12-08T10:00:00'), closeMs: ist('2026-12-08T17:00:00') };
+    expect(feedHealth(seen, ist('2026-12-08T17:24:42'), win)).toEqual({ stale: false, reason: 'after-close' });
+  });
+
+  it(`treats a stop in the last ${FEED_CLOSE_MARGIN_MIN} minutes before the close as a stop at the close`, () => {
+    const win = { startMs: ist('2026-12-08T10:00:00'), closeMs: ist('2026-12-08T17:00:00') };
+    const near: FeedSeenMap = { nse: { at: isoAt('2026-12-08T17:20:00'), sh: 10 }, bse: { at: isoAt('2026-12-08T16:59:10'), sh: 20 } };
+    expect(feedHealth(near, ist('2026-12-08T17:21:00'), win)).toEqual({ stale: false, reason: 'after-close' });
+    const before: FeedSeenMap = { nse: { at: isoAt('2026-12-08T17:20:00'), sh: 10 }, bse: { at: isoAt('2026-12-08T16:55:00'), sh: 20 } };
+    expect(feedHealth(before, ist('2026-12-08T17:21:00'), win).stale).toBe(true);
+  });
+
+  it('still catches the JPL freeze: BSE stopped at 18:54, six minutes before a 19:00 close', () => {
+    const seen: FeedSeenMap = { nse: { at: isoAt('2026-10-23T19:13:00'), sh: 10 }, bse: { at: isoAt('2026-10-23T18:54:00'), sh: 20 } };
+    const win = { startMs: ist('2026-10-23T09:00:00'), closeMs: ist('2026-10-23T19:00:00') };
+    expect(feedHealth(seen, ist('2026-10-23T19:14:00'), win)).toEqual({ stale: true, exchange: 'bse', stalledMin: 20, siblingMin: 1 });
+  });
+
+  it('counts an unparseable timestamp from the day start rather than as fresh', () => {
+    const seen: FeedSeenMap = { nse: { at: isoAt('2026-12-09T11:00:00'), sh: 10 }, bse: { at: 'not-a-date', sh: 20 } };
+    const win = { startMs: ist('2026-12-09T10:00:00'), closeMs: ist('2026-12-09T17:00:00') };
+    const v = feedHealth(seen, ist('2026-12-09T11:00:30'), win);
+    expect(v.stale).toBe(true);
+    if (v.stale) expect(v.stalledMin).toBe(61);
   });
 });

@@ -763,7 +763,8 @@ function SubscriptionWatch({ data }: { data: api.SubscriptionReadiness | null })
 /**
  * OPERATOR ALERTS (2026-11-23) — exchange logins the system had to pause, calls
  * that keep failing, feeds that stopped, open issues the poller cannot compute.
- * The same rows are emailed to the recipients named at the foot of the card.
+ * The same rows are emailed — who gets which alert, and which alerts email at
+ * all, is set per alert in Provider Keys → Operator alerts (2026-12-09).
  * Renders nothing when there is nothing open: a card that is always present
  * and always empty is a card people stop reading.
  */
@@ -794,7 +795,7 @@ function AlertsCard({ data }: { data: api.AlertList | null }) {
           </div>
           <div className="ovl-alert-d">{a.detail}</div>
           <div className="ovl-alert-m">
-            Since {when(a.openedAt)} · last seen {when(a.lastSeenAt)} · {a.emailedAt ? `emailed ${when(a.emailedAt)}` : 'not emailed'}
+            Since {when(a.openedAt)} · last seen {when(a.lastSeenAt)} · {a.emailedAt ? `emailed ${when(a.emailedAt)}` : (data.emailTo?.[a.kind]?.length === 0 ? 'email off for this alert' : 'not emailed')}
             {a.kind === 'login-rejected' && <> · <a href="/admin/rails-live">Exchange Rails →</a></>}
             {a.kind === 'no-reservation' && <> · <a href="/admin/catalog">IPO List →</a></>}
           </div>
@@ -807,7 +808,7 @@ function AlertsCard({ data }: { data: api.AlertList | null }) {
         </div>
       ))}
       <div className="card-pad muted" style={{ fontSize: 12, paddingTop: 10 }}>
-        Emailed to {data.recipients.join(', ')} when an alert opens and when it resolves. Change the list in System Settings → Provider Keys → Operator alerts.
+        Each alert is emailed when it opens and when it resolves. Who gets which alert, and which alerts email at all, is set in System Settings → Provider Keys → Operator alerts.
       </div>
     </div>
   );

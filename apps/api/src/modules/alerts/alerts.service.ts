@@ -3,6 +3,10 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { EmailService } from '../../common/email.service';
 import { ProviderConfigService } from '../../common/provider-config.service';
 import { tenantContext } from '../../common/tenant-context';
+import {
+  OPERATOR_ALERT_TYPES, alertRecipients, operatorAlertType, parseEmailList,
+  type AlertRoutingSettings, type OperatorAlertKind,
+} from '@investoyard/shared-types';
 
 /**
  * OPERATOR ALERTS (2026-11-23) — what the dashboard, the bell and the alert
@@ -17,14 +21,23 @@ import { tenantContext } from '../../common/tenant-context';
  * `lastSeenAt`, so a problem that persists through sixty sweeps is one alert
  * and one email, not sixty. An email goes out when an alert opens and again
  * when it resolves — never in between.
+ *
+ * WHO GETS WHICH EMAIL (2026-12-09) is set per alert on Provider Keys →
+ * Operator alerts, by the rule in `operatorAlerts.ts` (shared-types). An alert
+ * whose email is switched off is still raised and still shown on the dashboard
+ * and in the bell — only the email stops.
  */
 export type AlertSeverity = 'critical' | 'warning';
-export type AlertKind = 'login-rejected' | 'login-failing' | 'feed-stopped' | 'no-reservation' | 'pipeline-fetch';
+/** Alerts that open a row. 'pipeline-approval' is a notice only (see `notify`). */
+export type AlertKind = Exclude<OperatorAlertKind, 'pipeline-approval'>;
 export interface AlertInput { key: string; kind: AlertKind; severity: AlertSeverity; title: string; detail: string }
 
-/** Operator decision 2026-11-23. Editable in System Settings → Provider Keys → Operator alerts. */
+/**
+ * Operator decision 2026-11-23: where every alert goes while the Provider Keys
+ * card is disabled, and where a row goes when both its own box and the default
+ * box are empty.
+ */
 const DEFAULT_RECIPIENTS = ['bhavik.patel@mysafal.com'];
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 @Injectable()
 export class AlertsService {
@@ -38,14 +51,25 @@ export class AlertsService {
 
   private db(): any { return this.prisma as any; }
 
-  /** Who the alert email goes to: the Provider Keys setting, else the default. */
-  async recipients(): Promise<string[]> {
+  /** The saved routing, or null when the card is disabled or was never saved. */
+  private async routing(): Promise<AlertRoutingSettings | null> {
     try {
       const cfg: any = await this.providers.effective('alerts');
-      const raw = String(cfg?.settings?.emails ?? '').split(/[\s,;]+/).map((s) => s.trim()).filter((s) => EMAIL_RE.test(s));
-      if (raw.length) return raw;
-    } catch { /* fall back */ }
-    return DEFAULT_RECIPIENTS;
+      return cfg?.settings ? (cfg.settings as AlertRoutingSettings) : null;
+    } catch { return null; }
+  }
+
+  /** Who gets this kind of alert email. Empty = its email is switched off. */
+  async recipients(kind: OperatorAlertKind): Promise<string[]> {
+    return alertRecipients(await this.routing(), kind, DEFAULT_RECIPIENTS);
+  }
+
+  /** Every kind's recipients at once, for the dashboard card. */
+  async emailTo(): Promise<Record<OperatorAlertKind, string[]>> {
+    const r = await this.routing();
+    return Object.fromEntries(
+      OPERATOR_ALERT_TYPES.map((t) => [t.kind, alertRecipients(r, t.kind, DEFAULT_RECIPIENTS)]),
+    ) as Record<OperatorAlertKind, string[]>;
   }
 
   /** Open (or keep open) an alert. Emails only when it is new. */
@@ -60,19 +84,24 @@ export class AlertsService {
         return;
       }
       const row = await this.db().operatorAlert.create({ data: { key: a.key, kind: a.kind, severity: a.severity, title: a.title, detail: a.detail } });
-      const sent = await this.mail(`${a.severity === 'critical' ? '[Action needed] ' : ''}${a.title}`, a.detail, false);
+      // Email switched off for this kind: the row above still shows on the dashboard.
+      const sent = await this.mail(await this.recipients(a.kind), `${a.severity === 'critical' ? '[Action needed] ' : ''}${a.title}`, a.detail, false);
       if (sent) await this.db().operatorAlert.update({ where: { id: row.id }, data: { emailedAt: new Date() } });
     }).catch((e: any) => this.log.error(`could not open alert ${a.key}: ${e?.message ?? e}`));
   }
 
-  /** Resolve an open alert. Emails "resolved" only if the opening email went out. */
+  /**
+   * Resolve an open alert. Emails "resolved" only if the opening email went
+   * out, to the people that kind of alert goes to now.
+   */
   async resolve(key: string, note?: string): Promise<void> {
     await tenantContext.runUnscoped(async () => {
       const open = await this.db().operatorAlert.findFirst({ where: { key, resolvedAt: null } });
       if (!open) return;
       await this.db().operatorAlert.update({ where: { id: open.id }, data: { resolvedAt: new Date() } });
       if (open.emailedAt) {
-        const sent = await this.mail(`Resolved: ${open.title}`, `${note ?? 'This is no longer happening.'}\n\nOriginal alert:\n${open.detail}`, true);
+        const to = await this.recipients(open.kind as OperatorAlertKind);
+        const sent = await this.mail(to, `Resolved: ${open.title}`, `${note ?? 'This is no longer happening.'}\n\nOriginal alert:\n${open.detail}`, true);
         if (sent) await this.db().operatorAlert.update({ where: { id: open.id }, data: { resolvedEmailedAt: new Date() } });
       }
     }).catch((e: any) => this.log.error(`could not resolve alert ${key}: ${e?.message ?? e}`));
@@ -99,34 +128,61 @@ export class AlertsService {
       orderBy: [{ openedAt: 'desc' }],
       take: 100,
     }));
+    const routing = await this.routing();
+    const defaults = parseEmailList(routing?.emails).valid;
     return {
-      recipients: await this.recipients(),
+      /** Per kind; an empty list means that alert's email is switched off. */
+      emailTo: await this.emailTo(),
+      /**
+       * The default list. KEPT FOR AN OLDER DASHBOARD, which renders
+       * `recipients.join()` and would crash without it if the API deployed
+       * before the website.
+       */
+      recipients: routing && defaults.length ? defaults : DEFAULT_RECIPIENTS,
       open: rows.filter((r) => !r.resolvedAt),
       resolved: rows.filter((r) => r.resolvedAt),
     };
   }
 
   /**
-   * A plain notice to the same recipients — news, not a fault (2026-12-08: the
-   * IPO pipeline's "new approvals" email). No alert row is opened, so nothing
-   * waits on the dashboard to be resolved.
+   * A plain notice — news, not a fault (2026-12-08: the IPO pipeline's "new
+   * approvals" email). No alert row is opened, so nothing waits on the
+   * dashboard to be resolved. Routed like any alert, by its kind.
    */
-  async notify(subject: string, body: string): Promise<boolean> {
-    return this.mail(subject, body, 'info');
+  async notify(kind: OperatorAlertKind, subject: string, body: string): Promise<boolean> {
+    return this.mail(await this.recipients(kind), subject, body, 'info');
   }
 
-  private async mail(subject: string, body: string, tone: boolean | 'info'): Promise<boolean> {
-    const to = await this.recipients();
+  /**
+   * "Send test" on the admin card: a sample of one alert to the people its
+   * SAVED settings name, so the test proves what will really happen.
+   */
+  async test(kind: OperatorAlertKind): Promise<{ to: string[]; sent: boolean; off: boolean }> {
+    const t = operatorAlertType(kind);
+    const to = await this.recipients(kind);
+    if (!to.length) return { to, sent: false, off: true };
+    const sent = await this.mail(
+      to,
+      `[Test] ${t.label}`,
+      `This is a test of the "${t.label}" alert email.\n\nIt is sent when: ${t.what}\n\nReal alerts of this type will come to: ${to.join(', ')}.`,
+      t.level === 'notice' ? 'info' : false,
+    );
+    return { to, sent, off: false };
+  }
+
+  private async mail(to: string[], subject: string, body: string, tone: boolean | 'info'): Promise<boolean> {
+    if (!to.length) return false;
     let any = false;
     const info = tone === 'info';
+    const footer = 'Who gets each alert is set in System Settings → Provider Keys → Operator alerts.';
     const text = info
-      ? `${body}\n\n— Investoyard\nRecipients are set in System Settings → Provider Keys → Operator alerts.`
-      : `${body}\n\n— Investoyard operator alerts\nSee them on the admin dashboard. Recipients are set in System Settings → Provider Keys → Operator alerts.`;
+      ? `${body}\n\n— Investoyard\n${footer}`
+      : `${body}\n\n— Investoyard operator alerts\nSee them on the admin dashboard. ${footer}`;
     const colour = info ? '#3c2e7e' : tone ? '#0c6b41' : '#b3372e';
     const html = `<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.5;color:#181a2e">`
       + `<p style="margin:0 0 12px;font-weight:bold;color:${colour}">${escapeHtml(subject)}</p>`
       + escapeHtml(body).replace(/\n/g, '<br>')
-      + `<p style="margin:16px 0 0;color:#5c6187;font-size:12px">${info ? 'Investoyard · recipients are set in System Settings → Provider Keys → Operator alerts.' : 'Investoyard operator alerts · see them on the admin dashboard.'}</p></div>`;
+      + `<p style="margin:16px 0 0;color:#5c6187;font-size:12px">${info ? `Investoyard · ${footer}` : `Investoyard operator alerts · see them on the admin dashboard. ${footer}`}</p></div>`;
     for (const addr of to) {
       try {
         const r = await this.email.send({ to: addr, subject: `Investoyard: ${subject}`, text, html }, { templateKey: 'operator-alert' });

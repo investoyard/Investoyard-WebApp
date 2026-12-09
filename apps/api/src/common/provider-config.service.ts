@@ -1,4 +1,5 @@
-import { ForbiddenException, Global, Injectable, Module, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Global, Injectable, Module, NotFoundException } from '@nestjs/common';
+import { alertRoutingProblems, cleanAlertRouting } from '@investoyard/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import { PiiVaultService } from './pii-vault.service';
 
@@ -83,9 +84,11 @@ export const PROVIDER_SPECS = [
   },
   {
     // Who receives operator alerts (AlertsService). Blank = the built-in default.
+    // Per-alert switches and lists live beside it under `routes` (2026-12-09,
+    // see operatorAlerts.ts in shared-types); the admin card edits both.
     key: 'alerts',
     label: 'Operator alerts — email',
-    fields: [{ name: 'emails', label: 'Send alerts to (comma-separated)' }],
+    fields: [{ name: 'emails', label: 'Default recipients (comma-separated)' }],
     secretFields: [],
   },
 ] as const;
@@ -197,7 +200,18 @@ export class ProviderConfigService {
     for (const [k, v] of Object.entries(dto.secrets ?? {})) {
       if (typeof v === 'string' && v.length > 0) secrets[k] = await this.vault.tokenize(v);
     }
-    const settings: Record<string, any> = { ...(dto.settings ?? (existing?.settings as any) ?? {}) };
+    let settings: Record<string, any> = { ...(dto.settings ?? (existing?.settings as any) ?? {}) };
+    /* A mistyped address used to be skipped without a word, so an alert could
+       go to nobody while the card looked filled in. Refuse it and name it. */
+    if (provider === 'alerts') {
+      // A save that does not mention `routes` (an older admin page) keeps them.
+      if (dto.settings && !('routes' in dto.settings) && (existing?.settings as any)?.routes) {
+        settings.routes = (existing!.settings as any).routes;
+      }
+      const problems = alertRoutingProblems(settings);
+      if (problems.length) throw new BadRequestException(problems.join(' '));
+      settings = cleanAlertRouting(settings);
+    }
     for (const f of SEALED_SETTINGS[provider] ?? []) {
       const v = settings[f];
       if (typeof v === 'string' && v.length > 0 && !v.startsWith('v2:')) settings[f] = await this.vault.tokenize(v);

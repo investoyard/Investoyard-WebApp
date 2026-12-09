@@ -4,7 +4,7 @@
  * This is the first admin surface backed by the real API rather than the mock store.
  */
 import type {
-  TenantContent, TenantIdentity, TenantContact, TenantSite, SiteTemplate, SiteFont, ContentGap, AppNoMode,
+  TenantContent, TenantIdentity, TenantContact, TenantSite, SiteTemplate, SiteFont, ContentGap, AppNoMode, OperatorAlertKind,
 } from '@investoyard/shared-types';
 import {
   APP_NO_BULK_CONTAINS_MAX, APP_NO_BULK_MAX, APP_NO_MODE_LABEL, APP_NO_MODES,
@@ -1993,15 +1993,24 @@ export const tryPartnerEndpoint = (req: { tenantId?: string; endpoint: string; q
 /* ── Operator alerts (2026-11-23) ─────────────────────────────────────────── */
 export interface OperatorAlert {
   id: string; key: string;
-  kind: 'login-rejected' | 'login-failing' | 'feed-stopped' | 'no-reservation' | 'pipeline-fetch';
+  kind: Exclude<OperatorAlertKind, 'pipeline-approval'>;
   severity: 'critical' | 'warning';
   title: string; detail: string;
   openedAt: string; lastSeenAt: string; resolvedAt: string | null;
   emailedAt: string | null; resolvedEmailedAt: string | null;
 }
-export interface AlertList { recipients: string[]; open: OperatorAlert[]; resolved: OperatorAlert[] }
+export interface AlertList {
+  /** Who each kind of alert is emailed to; an empty list means its email is switched off. */
+  emailTo: Record<OperatorAlertKind, string[]>;
+  open: OperatorAlert[]; resolved: OperatorAlert[];
+}
 /** Platform operators only. */
 export const fetchAlerts = () => authed<AlertList>(`${API}/admin/alerts`, { method: 'GET' });
+/** One sample email of this alert to its SAVED recipients (Provider Keys → Operator alerts). */
+export const testAlertEmail = (kind: OperatorAlertKind) =>
+  authed<{ to: string[]; sent: boolean; off: boolean }>(`${API}/admin/alerts/test`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind }),
+  });
 
 /* ── Bots on the tracked pages, from the server access log (2026-11-23) ───── */
 export interface BotReport {

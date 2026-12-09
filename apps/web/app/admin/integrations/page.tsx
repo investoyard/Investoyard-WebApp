@@ -7,6 +7,7 @@ import { PageHead, Toggle } from '@/components/ui/Form';
 import { Loader } from '@/components/ui/Loader';
 import { ConfirmDialog, type ConfirmState } from '@/components/ui/Confirm';
 import * as api from '@/lib/tenants-admin';
+import { AlertRoutingPanel } from '@/components/admin/AlertRoutingPanel';
 
 /** Field specs mirror the server's PROVIDER_SPECS (small + stable). */
 const SPECS = [
@@ -122,20 +123,13 @@ const SPECS = [
     },
   },
   {
-    key: 'alerts', label: 'Operator alerts — email', platformOnly: true,
-    hint: 'Where the system emails an alert — an exchange rejecting our member login, a login that keeps failing, an exchange feed that stopped updating, an open IPO the poller cannot read. One email when an alert opens and one when it clears. Leave blank to use bhavik.patel@mysafal.com.',
-    fields: [{ name: 'emails', label: 'Send alerts to (comma-separated)', placeholder: 'bhavik.patel@mysafal.com' }],
+    /* Rendered by AlertRoutingPanel (per-alert switches and lists, 2026-12-09):
+       the generic card posts only the fields listed here, which would drop
+       every per-alert setting on save. */
+    key: 'alerts', label: 'Operator alerts — email', platformOnly: true, custom: true,
+    hint: '',
+    fields: [{ name: 'emails', label: 'Default recipients', placeholder: '' }],
     secretFields: [],
-    guide: {
-      title: 'Operator alerts',
-      note: 'Alerts also appear at the top of the admin dashboard and in the bell. Email goes through the Email card above, so that card has to be configured for these to arrive.',
-      steps: [
-        'Type one or more addresses, separated by commas.',
-        'Turn Enabled on and click Save. With Enabled off, alerts go to bhavik.patel@mysafal.com.',
-        'When the exchange rejects a password, every job using that login stops at once — subscription, the IPO master and holidays, and bid sending. Save the new password on Exchange Rails: it is tested first and everything resumes on its own.',
-      ],
-      footer: 'Changes take effect within about a minute. No restart needed.',
-    },
   },
   {
     key: 'ai', label: 'Claude AI — chatbot brain (Level 2)',
@@ -339,6 +333,9 @@ export default function AdminIntegrations() {
       {!rows ? <Loader /> : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           {SPECS.filter((s) => curScope?.platform || !(s as { platformOnly?: boolean }).platformOnly).map((spec) => {
+            if ((spec as { custom?: boolean }).custom) {
+              return <AlertRoutingPanel key={spec.key} row={rows.find((r) => r.provider === spec.key)} onSaved={load} />;
+            }
             const d = draft[spec.key]; if (!d) return null;
             return (
               <div className="panel" key={spec.key}>
