@@ -149,8 +149,12 @@ export class AlertsService {
    * approvals" email). No alert row is opened, so nothing waits on the
    * dashboard to be resolved. Routed like any alert, by its kind.
    */
-  async notify(kind: OperatorAlertKind, subject: string, body: string): Promise<boolean> {
-    return this.mail(await this.recipients(kind), subject, body, 'info');
+  async notify(kind: OperatorAlertKind, subject: string, body: string, html?: string): Promise<boolean> {
+    const to = await this.recipients(kind);
+    /* A notice that brings its own designed HTML (the IPO pipeline approvals,
+       2026-12-09) is sent exactly as built — no footer added to either part. */
+    if (html) return this.send(to, subject, body, html);
+    return this.mail(to, subject, body, 'info');
   }
 
   /**
@@ -172,7 +176,6 @@ export class AlertsService {
 
   private async mail(to: string[], subject: string, body: string, tone: boolean | 'info'): Promise<boolean> {
     if (!to.length) return false;
-    let any = false;
     const info = tone === 'info';
     const footer = 'Who gets each alert is set in System Settings → Provider Keys → Operator alerts.';
     const text = info
@@ -183,6 +186,12 @@ export class AlertsService {
       + `<p style="margin:0 0 12px;font-weight:bold;color:${colour}">${escapeHtml(subject)}</p>`
       + escapeHtml(body).replace(/\n/g, '<br>')
       + `<p style="margin:16px 0 0;color:#5c6187;font-size:12px">${info ? `Investoyard · ${footer}` : `Investoyard operator alerts · see them on the admin dashboard. ${footer}`}</p></div>`;
+    return this.send(to, subject, text, html);
+  }
+
+  private async send(to: string[], subject: string, text: string, html: string): Promise<boolean> {
+    if (!to.length) return false;
+    let any = false;
     for (const addr of to) {
       try {
         const r = await this.email.send({ to: addr, subject: `Investoyard: ${subject}`, text, html }, { templateKey: 'operator-alert' });

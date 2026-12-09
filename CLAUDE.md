@@ -946,7 +946,8 @@ cd apps/mobile && npx tsc --noEmit                 # mobile typecheck
 - **Sent from two places**: SEBI's weekly status run (a Section VI approval) and the NSE SME run — **never on the SME first load**, which is history, not news. It is sent AFTER catalogue linking, so it can say whether the IPO is entered. A mail failure never fails the run.
 - **`AlertsService.notify(subject, body)`** sends a plain notice to the same recipients without opening an alert row, so nothing waits on the dashboard to be resolved. Indigo heading, not red.
 - **No email can repeat**: it is driven by the status-change event, and the NSE rules stop a blank answer from moving a status back and forth.
-- The admin link in it comes from `SITE_ORIGIN`, default `https://investoyard.com`.
+- ~~The admin link in it comes from `SITE_ORIGIN`~~ **No admin link and no footer line since 2026-12-09** (operator asked for both to go).
+- **DESIGNED HTML SINCE 2026-12-09** (operator: the plain version was hard to read). `approvalEmail(items)` returns `{ subject, text, html }`: a brand header, one card per company (board chip, "Approved by NSE Emerge · 9 Dec 2026", catalogue status, a "View draft offer document" button), and the not-an-endorsement note at the foot. Tables and inline styles only, so Outlook and Gmail render it alike; every value escaped, and only an `http(s)` document becomes a link. `AlertsService.notify(kind, subject, text, html)` sends a notice that brings its own HTML exactly as built, adding no footer. Checked by rendering at 720 and 390 px (no sideways scroll); 6 tests.
 
 ### The mobile tile (2026-12-08)
 - **Insights → "IPO Pipeline"** opens `apps/mobile/app/pipeline.tsx`: upcoming companies only (opened, withdrawn and returned are left out), with board chips (All / Mainboard / SME), stage chips (All upcoming / In review / Approved / RHP filed / DRHP filed), the key date, DRHP / RHP buttons and "View IPO" when linked. 40 at a time.

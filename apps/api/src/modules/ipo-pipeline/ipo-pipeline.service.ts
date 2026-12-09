@@ -11,8 +11,6 @@ import { pdfItems } from './pdf-items';
 import { applyNseSme, groupNseSme, nseRangeDate, type NseOfferDocRow } from './nse-sme';
 import { attachPlan } from './attach-plan';
 import { approvalEmail } from './approval-email';
-
-const ADMIN_PIPELINE_URL = `${(process.env.SITE_ORIGIN ?? 'https://investoyard.com').replace(/\/+$/, '')}/admin/ipo-pipeline/`;
 import { istToday } from '@investoyard/shared-types';
 
 /**
@@ -581,8 +579,8 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
         company: r.company, board: r.board, approvedOn: r.approvedOn,
         ipoSymbol: r.ipoId ? symbols.get(r.ipoId) ?? null : null,
         docUrl: r.documents[0] ? (r.documents[0].pdfUrl || r.documents[0].pageUrl) : null,
-      })), ADMIN_PIPELINE_URL);
-      if (mail) await this.alerts.notify('pipeline-approval', mail.subject, mail.body);
+      })));
+      if (mail) await this.alerts.notify('pipeline-approval', mail.subject, mail.text, mail.html);
     } catch (e: any) {
       this.log.warn(`approval email: ${e.message}`);
     }
