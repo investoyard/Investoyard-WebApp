@@ -15,6 +15,8 @@
  * classes, so Outlook and Gmail render it the same way.
  */
 
+import { C, FONT, emailShell, esc, noteRow, pill } from '../alerts/email-layout';
+
 export interface ApprovalItem {
   company: string;
   board: string;
@@ -35,26 +37,17 @@ const day = (d: string | null) => {
   return `${dd} ${MONTHS[m - 1]} ${y}`;
 };
 
-const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 /** Only a plain web address becomes a link. */
 const safeUrl = (u: string | null) => (u && /^https?:\/\//i.test(u) ? u : null);
 
 const NOTE = '“Approved” means SEBI has issued its observations (Mainboard) or NSE has given its in-principle approval (SME). It is not an endorsement of the issue.';
-
-/* Brand and neutral colours, written out because email clients ignore CSS variables. */
-const C = {
-  brand: '#3c2e7e', gold: '#ffcb32', ink: '#181a2e', muted: '#5c6187', line: '#e6e7ef', page: '#f4f4f8', soft: '#f8f8fb',
-  smeBg: '#fff4d1', smeInk: '#6b4f00', mbBg: '#eeecf8', mbInk: '#3c2e7e', okInk: '#0c6b41', todoInk: '#8a5a00',
-};
-const FONT = "font-family:Arial,Helvetica,sans-serif;";
 
 function card(i: ApprovalItem, first: boolean): string {
   const sme = i.board === 'sme';
   const reg = sme ? 'NSE Emerge' : 'SEBI';
   const when = day(i.approvedOn) ?? 'date not published';
   const url = safeUrl(i.docUrl);
-  const chip = `<span style="${FONT}display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:bold;`
-    + `background:${sme ? C.smeBg : C.mbBg};color:${sme ? C.smeInk : C.mbInk};">${sme ? 'SME' : 'Mainboard'}</span>`;
+  const chip = pill(sme ? 'SME' : 'Mainboard', sme ? C.smeBg : C.mbBg, sme ? C.smeInk : C.mbInk);
   const status = i.ipoSymbol
     ? `<span style="color:${C.okInk};font-weight:bold;">&#10003; In the catalogue as ${esc(i.ipoSymbol)}</span>`
     : `<span style="color:${C.todoInk};font-weight:bold;">Not in the catalogue yet</span><span style="color:${C.muted};"> &mdash; add it when its RHP arrives</span>`;
@@ -89,29 +82,18 @@ export function approvalEmail(items: ApprovalItem[]): ApprovalMail | null {
   });
   const text = `${intro}\n\n${lines.join('\n')}\n\n${NOTE}`;
 
-  const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(subject)}</title></head>`
-    + `<body style="margin:0;padding:0;background:${C.page};">`
-    + `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:${C.page};"><tr><td align="center" style="padding:24px 12px;">`
-    + `<table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:600px;background:#ffffff;border:1px solid ${C.line};border-radius:12px;overflow:hidden;">`
-    // header
-    + `<tr><td style="background:${C.brand};padding:18px 28px;border-bottom:3px solid ${C.gold};">`
-    + `<div style="${FONT}font-size:18px;font-weight:bold;color:#ffffff;letter-spacing:.2px;">Investoyard</div>`
-    + `<div style="${FONT}font-size:12px;font-weight:bold;color:${C.gold};text-transform:uppercase;letter-spacing:1px;margin-top:2px;">IPO pipeline</div>`
-    + `</td></tr>`
-    // title + intro
-    + `<tr><td style="padding:24px 28px 6px;">`
-    + `<div style="${FONT}font-size:22px;line-height:1.3;font-weight:bold;color:${C.ink};">${n} new approval${n === 1 ? '' : 's'}</div>`
-    + `<div style="${FONT}font-size:14px;line-height:1.55;color:${C.muted};margin-top:6px;">${esc(intro)}</div>`
-    + `</td></tr>`
-    // companies
-    + `<tr><td style="padding:10px 0 4px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">`
-    + list.map((i, k) => card(i, k === 0)).join('')
-    + `</table></td></tr>`
-    // note
-    + `<tr><td style="background:${C.soft};border-top:1px solid ${C.line};padding:16px 28px;">`
-    + `<div style="${FONT}font-size:12px;line-height:1.55;color:${C.muted};">${esc(NOTE)}</div>`
-    + `</td></tr>`
-    + `</table></td></tr></table></body></html>`;
+  const html = emailShell({
+    title: subject,
+    label: 'IPO pipeline',
+    rows: `<tr><td style="padding:24px 28px 6px;">`
+      + `<div style="${FONT}font-size:22px;line-height:1.3;font-weight:bold;color:${C.ink};">${n} new approval${n === 1 ? '' : 's'}</div>`
+      + `<div style="${FONT}font-size:14px;line-height:1.55;color:${C.muted};margin-top:6px;">${esc(intro)}</div>`
+      + `</td></tr>`
+      + `<tr><td style="padding:10px 0 4px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">`
+      + list.map((i, k) => card(i, k === 0)).join('')
+      + `</table></td></tr>`
+      + noteRow(NOTE),
+  });
 
   return { subject, text, html };
 }

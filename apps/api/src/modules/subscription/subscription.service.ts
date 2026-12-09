@@ -420,8 +420,8 @@ export class SubscriptionService implements OnModuleInit, OnModuleDestroy {
     })), 'The feed is updating again.');
     await this.alerts.sync('no-reservation', r.atRisk.map((a) => ({
       key: `nobook:${a.id}`, kind: 'no-reservation' as const, severity: a.state === 'open' ? 'critical' as const : 'warning' as const,
-      title: `${a.symbol} ${a.state === 'open' ? 'is open' : 'opens soon'} and has no subscription data — ${a.reason}`,
-      detail: `${a.name} (${a.symbol}, ${a.board === 'sme' ? 'SME' : 'Mainboard'}) — ${a.reason}.\n`
+      title: `${a.symbol} ${a.state === 'open' ? 'is open' : 'opens soon'} and has no subscription data`,
+      detail: `${a.name} (${a.symbol}, ${a.board === 'sme' ? 'SME' : 'Mainboard'}): ${a.reason}\n`
         + `Without it the poller cannot work out subscription, so every bidding day's figures are lost for good. `
         + (a.state === 'open' ? `Trading days already lost: ${a.lostDays}. Days left: ${a.daysLeft}.\n` : `Opens ${a.openDate ?? 'soon'}.\n`)
         + `Fix it in Admin → IPO List → ${a.symbol} → Offer & Reservation.`,

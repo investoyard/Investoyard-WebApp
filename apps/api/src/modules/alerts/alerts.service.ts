@@ -7,6 +7,7 @@ import {
   OPERATOR_ALERT_TYPES, alertRecipients, operatorAlertType, parseEmailList,
   type AlertRoutingSettings, type OperatorAlertKind,
 } from '@investoyard/shared-types';
+import { alertEmail, type AlertEmailInput } from './alert-email';
 
 /**
  * OPERATOR ALERTS (2026-11-23) — what the dashboard, the bell and the alert
@@ -85,7 +86,8 @@ export class AlertsService {
       }
       const row = await this.db().operatorAlert.create({ data: { key: a.key, kind: a.kind, severity: a.severity, title: a.title, detail: a.detail } });
       // Email switched off for this kind: the row above still shows on the dashboard.
-      const sent = await this.mail(await this.recipients(a.kind), `${a.severity === 'critical' ? '[Action needed] ' : ''}${a.title}`, a.detail, false);
+      const sent = await this.mail(await this.recipients(a.kind), `${a.severity === 'critical' ? '[Action needed] ' : ''}${a.title}`,
+        { tone: a.severity, kind: a.kind, title: a.title, detail: a.detail, openedAt: row.openedAt ?? new Date() });
       if (sent) await this.db().operatorAlert.update({ where: { id: row.id }, data: { emailedAt: new Date() } });
     }).catch((e: any) => this.log.error(`could not open alert ${a.key}: ${e?.message ?? e}`));
   }
@@ -101,7 +103,10 @@ export class AlertsService {
       await this.db().operatorAlert.update({ where: { id: open.id }, data: { resolvedAt: new Date() } });
       if (open.emailedAt) {
         const to = await this.recipients(open.kind as OperatorAlertKind);
-        const sent = await this.mail(to, `Resolved: ${open.title}`, `${note ?? 'This is no longer happening.'}\n\nOriginal alert:\n${open.detail}`, true);
+        const sent = await this.mail(to, `Resolved: ${open.title}`, {
+          tone: 'resolved', kind: open.kind as OperatorAlertKind, title: open.title, detail: open.detail,
+          note: note ?? 'This is no longer happening.', openedAt: open.openedAt, resolvedAt: new Date(),
+        });
         if (sent) await this.db().operatorAlert.update({ where: { id: open.id }, data: { resolvedEmailedAt: new Date() } });
       }
     }).catch((e: any) => this.log.error(`could not resolve alert ${key}: ${e?.message ?? e}`));
@@ -154,7 +159,7 @@ export class AlertsService {
     /* A notice that brings its own designed HTML (the IPO pipeline approvals,
        2026-12-09) is sent exactly as built — no footer added to either part. */
     if (html) return this.send(to, subject, body, html);
-    return this.mail(to, subject, body, 'info');
+    return this.mail(to, subject, { tone: 'info', title: subject, detail: body });
   }
 
   /**
@@ -165,27 +170,17 @@ export class AlertsService {
     const t = operatorAlertType(kind);
     const to = await this.recipients(kind);
     if (!to.length) return { to, sent: false, off: true };
-    const sent = await this.mail(
-      to,
-      `[Test] ${t.label}`,
-      `This is a test of the "${t.label}" alert email.\n\nIt is sent when: ${t.what}\n\nReal alerts of this type will come to: ${to.join(', ')}.`,
-      t.level === 'notice' ? 'info' : false,
-    );
+    const sent = await this.mail(to, `[Test] ${t.label}`, {
+      tone: 'test', kind, title: t.label,
+      detail: `This is a test of this alert email. Nothing is wrong.\nIt is sent when: ${t.what}\nReal alerts of this type will come to: ${to.join(', ')}.`,
+    });
     return { to, sent, off: false };
   }
 
-  private async mail(to: string[], subject: string, body: string, tone: boolean | 'info'): Promise<boolean> {
+  /** Every alert email is drawn by `alertEmail` — the designed layout (2026-12-09), no footer. */
+  private async mail(to: string[], subject: string, content: AlertEmailInput): Promise<boolean> {
     if (!to.length) return false;
-    const info = tone === 'info';
-    const footer = 'Who gets each alert is set in System Settings → Provider Keys → Operator alerts.';
-    const text = info
-      ? `${body}\n\n— Investoyard\n${footer}`
-      : `${body}\n\n— Investoyard operator alerts\nSee them on the admin dashboard. ${footer}`;
-    const colour = info ? '#3c2e7e' : tone ? '#0c6b41' : '#b3372e';
-    const html = `<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.5;color:#181a2e">`
-      + `<p style="margin:0 0 12px;font-weight:bold;color:${colour}">${escapeHtml(subject)}</p>`
-      + escapeHtml(body).replace(/\n/g, '<br>')
-      + `<p style="margin:16px 0 0;color:#5c6187;font-size:12px">${info ? `Investoyard · ${footer}` : `Investoyard operator alerts · see them on the admin dashboard. ${footer}`}</p></div>`;
+    const { text, html } = alertEmail(content);
     return this.send(to, subject, text, html);
   }
 
@@ -200,8 +195,4 @@ export class AlertsService {
     }
     return any;
   }
-}
-
-function escapeHtml(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }

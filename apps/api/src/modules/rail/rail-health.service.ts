@@ -3,6 +3,7 @@ import { authFailureReason, isAuthFailure } from '@investoyard/rail-adapters';
 import { PrismaService } from '../../prisma/prisma.service';
 import { tenantContext } from '../../common/tenant-context';
 import { AlertsService } from '../alerts/alerts.service';
+import { istStamp } from '../alerts/email-layout';
 
 /**
  * THE HEALTH OF EACH EXCHANGE LOGIN (2026-11-23).
@@ -95,7 +96,7 @@ export class RailHealthService {
         key: `login-fail:${id}`, kind: 'login-failing', severity: 'warning',
         title: `${ex} calls failing for ${c?.memberName ?? 'a member'} for over ${FAILING_ALERT_MIN} minutes`,
         detail:
-          `Calls to ${ex} through "${c?.loginId ?? id}" have failed since ${new Date(since).toISOString()} while ${where}.\n`
+          `Calls to ${ex} through "${c?.loginId ?? id}" have failed since ${istStamp(new Date(since))} while ${where}.\n`
           + `Last error: ${String((err as any)?.message ?? err).slice(0, 300)}\n\n`
           + `This is not a password problem, so nothing was paused — it keeps retrying and this alert clears on the first success. `
           + `If it persists, check the exchange's status and this server's network.`,
