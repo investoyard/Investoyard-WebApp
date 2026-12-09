@@ -970,6 +970,10 @@ cd apps/mobile && npx tsc --noEmit                 # mobile typecheck
 - **SEBI detail pages read per run: 30 → 120** (~8 minutes per run at the 4 s gap), to clear the backlog of ~400 documents still waiting for their PDF link.
 - **Admin company list** (operator ask): **year filter, current year by default, server-paged** (10/25/50/100, default 50). The year is the company's LATEST ACTIVITY (DRHP, approval, RHP, an outcome, a status update), so a company that filed last year and filed its RHP this month is under this year. Status counts follow the chosen year and board. **Ordered by that latest-activity date, newest first — never `updatedAt`**: the yearly import touched 266 records in one go and reshuffled an `updatedAt` order into one that meant nothing (operator noticed the same day). **The fetch log moved into a popup** ("View log", latest 40 runs); the card keeps the fetch buttons and a one-line health chip ("All OK · last fetch …" or which fetch failed).
 
+### The admin list now knows an issue has opened (2026-12-09)
+- **Gujarat Victory Forgings read "RHP filed" in admin → IPO Pipeline two days after it opened.** The public page, the summary and mobile all use `pipelineOpened`; `adminList` printed the stored SEBI status only. It now resolves each record's open date (linked IPO's `openDate`, else NSE's `issueOpenDate`) and shows an **"Opened <date>" chip**, an **Opened** status filter and count, and leaves opened issues out of every other status count and filter. The stored status is unchanged.
+- Measured on the day: **404 records are opened; "RHP filed" went from 397 to the 42 genuinely still waiting.**
+
 ### Not done yet
 - **BSE SME**: BSE's API refuses this server (403).
 - The journey timeline on a linked IPO's detail page.

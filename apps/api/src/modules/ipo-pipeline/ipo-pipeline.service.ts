@@ -720,8 +720,18 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
     if (q.q) where.company = { contains: String(q.q).trim(), mode: 'insensitive' };
     const light: any[] = await tenantContext.runUnscoped(() => this.db().ipoPipeline.findMany({
       where, orderBy: [{ updatedAt: 'desc' }],
-      select: { id: true, company: true, status: true, drhpFiledOn: true, approvedOn: true, rhpFiledOn: true, withdrawnOn: true, returnedOn: true, statusOn: true, lastCommunicationOn: true, receivedOn: true },
+      select: { id: true, company: true, status: true, drhpFiledOn: true, approvedOn: true, rhpFiledOn: true, withdrawnOn: true, returnedOn: true, statusOn: true, lastCommunicationOn: true, receivedOn: true, ipoId: true, issueOpenDate: true },
     }));
+    /* An issue that has OPENED (2026-12-09: Gujarat Victory Forgings read "RHP
+       filed" here two days after it opened) is shown, counted and filtered as
+       'opened' — the public page has always done this; the admin list did not.
+       The stored SEBI status is left as it is. */
+    const today = istToday();
+    const linkedInfo = await this.ipoInfo([...new Set(light.map((r) => r.ipoId).filter(Boolean))] as string[]);
+    for (const r of light) {
+      r.ipoOpenDate = (r.ipoId ? linkedInfo.get(r.ipoId)?.openDate : null) ?? r.issueOpenDate ?? null;
+      r.opened = !!(r.ipoOpenDate && r.ipoOpenDate <= today);
+    }
     const lastActivity = (r: any): string => [r.drhpFiledOn, r.approvedOn, r.rhpFiledOn, r.withdrawnOn, r.returnedOn, r.statusOn, r.lastCommunicationOn, r.receivedOn]
       .filter(Boolean).sort().pop() ?? '';
     const yearOf = (r: any) => lastActivity(r).slice(0, 4) || 'none';
@@ -734,8 +744,10 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
     const year = q.year === 'all' ? 'all' : /^\d{4}$|^none$/.test(String(q.year ?? '')) ? String(q.year) : istToday().slice(0, 4);
     const inYear = year === 'all' ? light : light.filter((r) => yearOf(r) === year);
     const counts: Record<string, number> = {};
-    for (const r of inYear) counts[r.status] = (counts[r.status] ?? 0) + 1;
-    const matching = q.status ? inYear.filter((r) => r.status === String(q.status)) : inYear;
+    for (const r of inYear) { const k = r.opened ? 'opened' : r.status; counts[k] = (counts[k] ?? 0) + 1; }
+    const matching = !q.status ? inYear
+      : q.status === 'opened' ? inYear.filter((r) => r.opened)
+      : inYear.filter((r) => !r.opened && r.status === String(q.status));
     const total = matching.length;
     const pages = Math.max(1, Math.ceil(total / PER));
     const page = Math.min(Math.max(1, Number(q.page) || 1), pages);
@@ -760,7 +772,10 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
       review,
       runs,
       total, page, pages, per: PER,
-      rows: rows.map((r) => ({ ...r, ipoSymbol: r.ipoId ? symbols.get(r.ipoId) ?? null : null, inLatestReport: !!asOn && r.statusAsOn === asOn })),
+      rows: rows.map((r) => {
+        const l = light.find((x) => x.id === r.id);
+        return { ...r, ipoSymbol: r.ipoId ? symbols.get(r.ipoId) ?? null : null, inLatestReport: !!asOn && r.statusAsOn === asOn, ipoOpenDate: l?.ipoOpenDate ?? null, opened: !!l?.opened };
+      }),
     };
   }
 

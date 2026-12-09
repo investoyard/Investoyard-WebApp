@@ -145,6 +145,7 @@ export default function IpoPipelineAdmin() {
             {(Object.keys(PIPELINE_STATUS) as PipelineStatus[]).map((s) => (
               <option key={s} value={s}>{PIPELINE_STATUS[s].label} ({counts[s] ?? 0})</option>
             ))}
+            <option value="opened">Opened ({counts.opened ?? 0})</option>
           </select>
         </div>
         <div className="field" style={{ minWidth: 150 }}>
@@ -208,7 +209,9 @@ function PipelineRowView({ r, open, onToggle, canManage, onSaved }: { r: any; op
           {r.board !== 'sme' && !r.inLatestReport && ['under_review', 'query_raised', 'exchange_approval_awaited', 'other_regulator_awaited', 'on_hold'].includes(r.status)
             && <span className="st mut" style={{ marginLeft: 6 }} title="Not in SEBI's latest status report">Not in latest report</span>}
         </td>
-        <td><span className={`ppl-chip t-${st.tone}`}>{st.label}</span></td>
+        <td>{r.opened
+          ? <span className="ppl-chip t-ok" title={`The issue opened on ${pipelineDate(r.ipoOpenDate)}. SEBI's last status: ${st.label}.`}>Opened {pipelineDate(r.ipoOpenDate)}</span>
+          : <span className={`ppl-chip t-${st.tone}`}>{st.label}</span>}</td>
         <td>{pipelineDate(r.statusOn)}</td>
         <td>{pipelineDate(r.drhpFiledOn)}</td>
         <td>{r.approvedOn
