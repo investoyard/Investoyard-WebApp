@@ -1,0 +1,598 @@
+'use client';
+/**
+ * Admin → IPO Management → Series (2026-12-10).
+ *
+ * Brokers who use our application numbers in their own software. Sir enters the
+ * full blocks he received for an IPO, then gives a broker a count: the system
+ * takes the next free continuous run — never our own printing / online numbers,
+ * never another broker's — emails it, and keeps the record. Our team only.
+ */
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { SERIES_KINDS, SERIES_KIND_LABEL, formatSeriesNo, isSeriesKind, pipelineDate } from '@investoyard/shared-types';
+import { useOperator } from '@/lib/operator-context';
+import { operatorCan } from '@/lib/operator';
+import { NoAccess } from '@/components/AdminUI';
+import { PageHead } from '@/components/ui/Form';
+import { Loader } from '@/components/ui/Loader';
+import { Modal } from '@/components/ui/Modal';
+import { SearchSelect } from '@/components/ui/SearchSelect';
+import { Toasts, useToast } from '@/components/ui/Toast';
+import * as api from '@/lib/tenants-admin';
+import type { SeriesAllocationRow, SeriesBroker, SeriesIpoDetail, SeriesIpoOption, SeriesUsageRow } from '@/lib/tenants-admin';
+
+type Push = (text: string, tone?: 'ok' | 'err') => void;
+type Tab = 'allocate' | 'records' | 'brokers' | 'usage';
+
+const kindLabel = (k: string) => (isSeriesKind(k) ? SERIES_KIND_LABEL[k] : k);
+const n = (v: number) => v.toLocaleString('en-IN');
+const range = (from: number, to: number, w = 0) => `${formatSeriesNo(from, w)} – ${formatSeriesNo(to, w)}`;
+const when = (d?: string | null) => (d ? new Date(d).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—');
+const REPLY_KEY = 'iy.series.replyTo';
+const readReply = () => { try { return localStorage.getItem(REPLY_KEY) ?? ''; } catch { return ''; } };
+const saveReply = (v: string) => { try { localStorage.setItem(REPLY_KEY, v); } catch { /* not available */ } };
+
+function EmailChip({ a }: { a: SeriesAllocationRow }) {
+  if (a.status === 'cancelled') return <span className="st mut">Cancelled{a.returnedToPool ? ' · returned' : ''}</span>;
+  if (a.emailStatus === 'sent') return <span className="st ok" title={`Sent ${when(a.sentAt)}${a.sendCount > 1 ? ` · ${a.sendCount} times` : ''}`}>Email sent</span>;
+  if (a.emailStatus === 'failed') return <span className="st bad" title={a.emailError ?? ''}>Email failed</span>;
+  if (a.emailStatus === 'dev') return <span className="st warn" title={a.emailError ?? ''}>Email not set up</span>;
+  return <span className="st mut">Not emailed</span>;
+}
+
+export default function SeriesAdmin() {
+  const me = useOperator();
+  const toast = useToast();
+  const [tab, setTab] = useState<Tab>('allocate');
+  const [brokers, setBrokers] = useState<SeriesBroker[] | null>(null);
+  const [ipos, setIpos] = useState<SeriesIpoOption[]>([]);
+  const [ipoQ, setIpoQ] = useState('');
+  const [ipoId, setIpoId] = useState('');
+  const [detail, setDetail] = useState<SeriesIpoDetail | null>(null);
+  const [loadingIpo, setLoadingIpo] = useState(false);
+
+  const loadBrokers = useCallback(() => api.fetchSeriesBrokers().then(setBrokers).catch((e) => toast.push(e.message, 'err')), [toast.push]);
+  const loadIpo = useCallback((id: string) => {
+    if (!id) { setDetail(null); return; }
+    setLoadingIpo(true);
+    api.fetchSeriesIpo(id).then(setDetail).catch((e) => toast.push(e.message, 'err')).finally(() => setLoadingIpo(false));
+  }, [toast.push]);
+
+  useEffect(() => { loadBrokers(); }, [loadBrokers]);
+  useEffect(() => {
+    const t = setTimeout(() => api.fetchSeriesIpos(ipoQ).then(setIpos).catch(() => setIpos([])), ipoQ ? 250 : 0);
+    return () => clearTimeout(t);
+  }, [ipoQ]);
+  useEffect(() => { loadIpo(ipoId); }, [ipoId, loadIpo]);
+
+  if (!operatorCan(me, 'series.manage')) return <NoAccess />;
+
+  const ipoOptions = ipos.map((i) => ({
+    value: i.id, label: `${i.symbol} — ${i.name}`,
+    sub: [i.type === 'sme' ? 'SME' : 'Mainboard', i.openDate ? `${pipelineDate(i.openDate)} – ${pipelineDate(i.closeDate)}` : null, i.stockCount ? `${i.stockCount} block${i.stockCount === 1 ? '' : 's'}` : null, i.allocationCount ? `${i.allocationCount} given` : null].filter(Boolean).join(' · '),
+  }));
+  if (detail && !ipoOptions.some((o) => o.value === detail.ipo.id)) ipoOptions.unshift({ value: detail.ipo.id, label: `${detail.ipo.symbol} — ${detail.ipo.name}`, sub: '' });
+
+  return (
+    <div>
+      <PageHead title="Series" sub="Give brokers blocks of our application numbers for an IPO, email them, and keep the record." />
+      <div className="seg" role="tablist" style={{ marginBottom: 16 }}>
+        {([['allocate', 'Allocate'], ['records', 'Records'], ['brokers', `Brokers${brokers ? ` (${brokers.length})` : ''}`], ['usage', 'Usage']] as [Tab, string][]).map(([k, l]) => (
+          <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>{l}</button>
+        ))}
+      </div>
+
+      {(tab === 'allocate' || tab === 'usage') && (
+        <div className="filter-row">
+          <div className="field" style={{ flex: 1, minWidth: 260, maxWidth: 520 }}>
+            <label>IPO</label>
+            <SearchSelect options={ipoOptions} value={ipoId} onChange={setIpoId} placeholder="Pick an IPO (type 2+ letters to search all)" />
+          </div>
+          <div className="field" style={{ minWidth: 200 }}>
+            <label>Search all IPOs</label>
+            <input className="input" value={ipoQ} placeholder="Symbol or name" onChange={(e) => setIpoQ(e.target.value)} />
+          </div>
+        </div>
+      )}
+
+      {tab === 'allocate' && (!ipoId
+        ? <div className="banner info">Pick an IPO to see its series and give numbers to a broker.</div>
+        : loadingIpo && !detail ? <Loader />
+        : detail && <AllocateView d={detail} brokers={brokers ?? []} push={toast.push} reload={() => loadIpo(ipoId)} />)}
+      {tab === 'records' && <RecordsView brokers={brokers ?? []} ipos={ipos} push={toast.push} />}
+      {tab === 'brokers' && <BrokersView brokers={brokers} push={toast.push} reload={loadBrokers} />}
+      {tab === 'usage' && (ipoId ? <UsageView ipoId={ipoId} /> : <div className="banner info">Pick an IPO to see how many of each broker’s numbers were used.</div>)}
+      <Toasts toasts={toast.toasts} />
+    </div>
+  );
+}
+
+/* ── Allocate ─────────────────────────────────────────────────────────── */
+
+function AllocateView({ d, brokers, push, reload }: { d: SeriesIpoDetail; brokers: SeriesBroker[]; push: Push; reload: () => void }) {
+  const [resend, setResend] = useState<SeriesAllocationRow | null>(null);
+  const [cancel, setCancel] = useState<SeriesAllocationRow | null>(null);
+  const ipo = d.ipo;
+  return (
+    <>
+      <div className="card" style={{ padding: '14px 20px', marginBottom: 16 }}>
+        <b>{ipo.name} ({ipo.symbol})</b>
+        <span className="muted" style={{ marginLeft: 10, fontSize: 13 }}>
+          {[ipo.type === 'sme' ? 'SME' : 'Mainboard', ipo.openDate ? `${pipelineDate(ipo.openDate)} – ${pipelineDate(ipo.closeDate)}` : null, ipo.exchanges.join(', ') || null].filter(Boolean).join(' · ')}
+        </span>
+      </div>
+
+      {d.conflicts.length > 0 && (
+        <div className="banner bad" style={{ marginBottom: 16 }}>
+          <div>
+            <b>Our own range runs into numbers a broker already holds.</b> Our forms would reuse these numbers. Change the IPO’s printing / online series, or cancel the broker’s block.
+            <ul style={{ margin: '6px 0 0 18px' }}>
+              {d.conflicts.map((c, i) => <li key={i}>{c.ours} overlaps {c.given}: {range(c.range.from, c.range.to)}</li>)}
+            </ul>
+          </div>
+        </div>
+      )}
+
+      <StockCard d={d} push={push} reload={reload} />
+      <GiveCard d={d} brokers={brokers} push={push} reload={reload} />
+
+      <div className="card">
+        <div className="card-head">
+          <h3>Given for {ipo.symbol}</h3>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <span className="count-badge">{d.allocations.length}</span>
+            {d.allocations.length > 0 && <button className="btn btn-secondary btn-sm" onClick={() => api.exportSeriesAllocationsCsv({ ipoId: ipo.id }, ipo.symbol).catch((e) => push(e.message, 'err'))}>Export to Excel</button>}
+          </div>
+        </div>
+        <AllocTable rows={d.allocations} showIpo={false} onResend={setResend} onCancel={setCancel} />
+      </div>
+      {resend && <ResendModal a={resend} onClose={() => setResend(null)} push={push} onDone={() => { setResend(null); reload(); }} />}
+      {cancel && <CancelModal a={cancel} onClose={() => setCancel(null)} push={push} onDone={() => { setCancel(null); reload(); }} />}
+    </>
+  );
+}
+
+function StockCard({ d, push, reload }: { d: SeriesIpoDetail; push: Push; reload: () => void }) {
+  const [member, setMember] = useState(d.members[0] ?? '');
+  const [kind, setKind] = useState<string>('syndicate');
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const count = /^\d+$/.test(from) && /^\d+$/.test(to) && Number(to) >= Number(from) ? Number(to) - Number(from) + 1 : 0;
+
+  const add = async () => {
+    setBusy(true);
+    try {
+      await api.addSeriesStock({ ipoId: d.ipo.id, member, kind, from, to, note });
+      push('Block added.');
+      setFrom(''); setTo(''); setNote('');
+      reload();
+    } catch (e: any) { push(e.message, 'err'); } finally { setBusy(false); }
+  };
+  const remove = async (id: string) => {
+    if (!confirm('Remove this block? Only possible while no broker holds numbers from it.')) return;
+    try { await api.deleteSeriesStock(id); push('Block removed.'); reload(); } catch (e: any) { push(e.message, 'err'); }
+  };
+
+  return (
+    <div className="card" style={{ marginBottom: 16 }}>
+      <div className="card-head"><h3>Blocks received</h3><span className="count-badge">{d.stock.length}</span></div>
+      <div style={{ overflowX: 'auto' }}>
+        <table className="table ser-tbl">
+          <thead><tr><th>Syndicate member</th><th>Type</th><th>From – To</th><th className="num">Total</th><th className="num">Ours</th><th className="num">Given</th><th className="num">Free</th><th>Next free</th><th /></tr></thead>
+          <tbody>
+            {d.stock.map((s) => (
+              <tr key={s.id}>
+                <td>{s.member}{s.note && <div className="muted" style={{ fontSize: 12 }}>{s.note}</div>}</td>
+                <td>{kindLabel(s.kind)}</td>
+                <td className="mono">{range(s.from, s.to, s.width)}</td>
+                <td className="num">{n(s.total)}</td>
+                <td className="num" title="Our own printing / online numbers inside this block — never given to brokers">{n(s.ours)}</td>
+                <td className="num">{n(s.given)}</td>
+                <td className="num"><b>{n(s.free)}</b>{s.largestFree < s.free && <div className="muted" style={{ fontSize: 11.5 }}>largest run {n(s.largestFree)}</div>}</td>
+                <td className="mono">{s.nextFrom !== null ? formatSeriesNo(s.nextFrom, s.width) : '—'}</td>
+                <td><button className="btn btn-ghost btn-sm" onClick={() => remove(s.id)} aria-label="Remove block">Remove</button></td>
+              </tr>
+            ))}
+            {!d.stock.length && <tr><td colSpan={9} className="muted">No block entered yet. Add the full range Sir received below.</td></tr>}
+          </tbody>
+        </table>
+      </div>
+      <div style={{ padding: '14px 20px', borderTop: '1px solid var(--border)' }}>
+        <div className="filter-row" style={{ marginBottom: 8 }}>
+          <div className="field" style={{ minWidth: 220, flex: 1 }}>
+            <label>Syndicate member</label>
+            {d.members.length
+              ? <select className="input" value={member} onChange={(e) => setMember(e.target.value)}>{d.members.map((m) => <option key={m}>{m}</option>)}</select>
+              : <input className="input" value={member} placeholder="Add IPO partners on the IPO form first, or type it" onChange={(e) => setMember(e.target.value)} />}
+          </div>
+          <div className="field" style={{ minWidth: 180 }}>
+            <label>Type</label>
+            <select className="input" value={kind} onChange={(e) => setKind(e.target.value)}>{SERIES_KINDS.map((k) => <option key={k} value={k}>{SERIES_KIND_LABEL[k]}</option>)}</select>
+          </div>
+          <div className="field" style={{ width: 150 }}>
+            <label>From</label>
+            <input className="input mono" inputMode="numeric" value={from} onChange={(e) => setFrom(e.target.value.replace(/\D/g, ''))} />
+          </div>
+          <div className="field" style={{ width: 150 }}>
+            <label>To</label>
+            <input className="input mono" inputMode="numeric" value={to} onChange={(e) => setTo(e.target.value.replace(/\D/g, ''))} />
+          </div>
+          <div className="field" style={{ minWidth: 160, flex: 1 }}>
+            <label>Note (optional)</label>
+            <input className="input" value={note} onChange={(e) => setNote(e.target.value)} />
+          </div>
+          <button className="btn btn-primary" disabled={busy || !member.trim() || !count} onClick={add}>Add block</button>
+        </div>
+        <div className="muted" style={{ fontSize: 12.5 }}>
+          {count ? <>{n(count)} numbers. </> : null}
+          Enter the whole block from the merchant banker. Our own ranges inside it are kept out automatically:
+          {d.ours.length
+            ? d.ours.map((o, i) => <span key={i} className="mono" style={{ marginLeft: 8 }}>{o.label}: {range(o.range.from, Math.min(o.range.to, 999_999_999_999_999))}</span>)
+            : <span style={{ marginLeft: 6 }}>none entered on the IPO form.</span>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function GiveCard({ d, brokers, push, reload }: { d: SeriesIpoDetail; brokers: SeriesBroker[]; push: Push; reload: () => void }) {
+  const active = brokers.filter((b) => b.active);
+  const [brokerId, setBrokerId] = useState('');
+  const [seriesKey, setSeriesKey] = useState(d.series[0] ? `${d.series[0].member}\u0000${d.series[0].kind}` : '');
+  const [count, setCount] = useState('');
+  const [to, setTo] = useState('');
+  const [cc, setCc] = useState('');
+  const [replyTo, setReplyTo] = useState('');
+  const [note, setNote] = useState('');
+  const [send, setSend] = useState(true);
+  const [preview, setPreview] = useState<Awaited<ReturnType<typeof api.previewSeriesAllocation>> | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => { setReplyTo(readReply()); }, []);
+  const broker = active.find((b) => b.id === brokerId) ?? null;
+  useEffect(() => { setTo(broker?.emails ?? ''); setCc(broker?.defaultCc ?? ''); setPreview(null); }, [broker?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setPreview(null); }, [seriesKey, count, note]);
+  const series = d.series.find((s) => `${s.member}\u0000${s.kind}` === seriesKey) ?? null;
+  const cnt = /^\d+$/.test(count) ? Number(count) : 0;
+  const body = (): api.SeriesAllocateBody | null => (broker && series && cnt
+    ? { ipoId: d.ipo.id, brokerId: broker.id, member: series.member, kind: series.kind, count: cnt, to, cc, replyTo, note, send }
+    : null);
+
+  const doPreview = async () => {
+    const b = body(); if (!b) return;
+    setBusy(true);
+    try { setPreview(await api.previewSeriesAllocation(b)); } catch (e: any) { push(e.message, 'err'); } finally { setBusy(false); }
+  };
+  const doAllocate = async () => {
+    const b = body(); if (!b) return;
+    setBusy(true);
+    try {
+      const a = await api.allocateSeries(b);
+      saveReply(replyTo.trim());
+      const nums = range(a.from, a.to, a.width);
+      push(!send ? `Given ${nums} to ${a.brokerName}. Not emailed.` : a.emailStatus === 'sent' ? `Given ${nums} to ${a.brokerName}. Email sent.` : `Given ${nums} to ${a.brokerName}, but the email did not go: ${a.emailError ?? 'unknown'}. Use Resend.`, a.emailStatus === 'sent' || !send ? 'ok' : 'err');
+      setCount(''); setNote(''); setPreview(null);
+      reload();
+    } catch (e: any) { push(e.message, 'err'); } finally { setBusy(false); }
+  };
+
+  if (!d.series.length) {
+    return <div className="banner info" style={{ marginBottom: 16 }}>Add a block above before giving numbers to a broker.</div>;
+  }
+  return (
+    <div className="card" style={{ marginBottom: 16 }}>
+      <div className="card-head"><h3>Give numbers to a broker</h3></div>
+      <div style={{ padding: '14px 20px' }}>
+        {!active.length && <div className="banner info" style={{ marginBottom: 12 }}>No active broker yet. Add one on the Brokers tab.</div>}
+        <div className="filter-row">
+          <div className="field" style={{ minWidth: 220, flex: 1 }}>
+            <label>Broker</label>
+            <SearchSelect options={active.map((b) => ({ value: b.id, label: b.name, sub: b.emails }))} value={brokerId} onChange={setBrokerId} placeholder="Pick a broker" />
+          </div>
+          <div className="field" style={{ minWidth: 260, flex: 1 }}>
+            <label>Series</label>
+            <select className="input" value={seriesKey} onChange={(e) => setSeriesKey(e.target.value)}>
+              {d.series.map((s) => (
+                <option key={`${s.member}\u0000${s.kind}`} value={`${s.member}\u0000${s.kind}`}>
+                  {kindLabel(s.kind)} · {s.member} — {n(s.free)} free
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="field" style={{ width: 140 }}>
+            <label>How many</label>
+            <input className="input mono" inputMode="numeric" value={count} onChange={(e) => setCount(e.target.value.replace(/\D/g, ''))} />
+          </div>
+          <button className="btn btn-secondary" disabled={busy || !body()} onClick={doPreview}>Preview</button>
+        </div>
+        {series && <div className="muted" style={{ fontSize: 12.5, marginTop: -6, marginBottom: 12 }}>
+          {series.free ? <>Next free number {series.next !== null ? <span className="mono">{formatSeriesNo(series.next, series.width)}</span> : '—'} · largest continuous run {n(series.largest)}</> : 'No free numbers left in this series.'}
+        </div>}
+
+        {broker && (
+          <div className="form-grid" style={{ marginBottom: 12 }}>
+            <div className="field"><label>To</label><input className="input" value={to} onChange={(e) => setTo(e.target.value)} /></div>
+            <div className="field"><label>CC (optional)</label><input className="input" value={cc} placeholder="comma-separated" onChange={(e) => setCc(e.target.value)} /></div>
+            <div className="field"><label>Reply-To (optional)</label><input className="input" value={replyTo} placeholder="where the broker’s reply goes" onChange={(e) => setReplyTo(e.target.value)} /></div>
+            <div className="field full"><label>Note in the email (optional)</label><input className="input" value={note} onChange={(e) => setNote(e.target.value)} /></div>
+          </div>
+        )}
+
+        {preview && (preview.block ? (
+          <div className="card" style={{ padding: 14, marginBottom: 12, background: 'var(--bg-2)' }}>
+            <div style={{ marginBottom: 8 }}>
+              {preview.broker.name} gets <b className="mono">{preview.block.fromText} – {preview.block.toText}</b> ({n(cnt)} numbers).
+            </div>
+            {preview.email && <iframe title="Email preview" srcDoc={preview.email.html} sandbox="" style={{ width: '100%', height: 460, border: '1px solid var(--border)', borderRadius: 8, background: '#fff' }} />}
+          </div>
+        ) : (
+          <div className="banner warn" style={{ marginBottom: 12 }}>
+            {preview.largest ? `There is no continuous run of ${n(cnt)} free numbers. The largest free run is ${n(preview.largest)}.` : 'No free numbers are left in this series.'}
+          </div>
+        ))}
+
+        <div style={{ display: 'flex', gap: 14, alignItems: 'center', flexWrap: 'wrap' }}>
+          <button className="btn btn-primary" disabled={busy || !body() || !preview?.block} onClick={doAllocate}>
+            {send ? 'Give numbers and send email' : 'Give numbers (no email)'}
+          </button>
+          <label style={{ display: 'inline-flex', gap: 6, alignItems: 'center', fontSize: 13 }}>
+            <input type="checkbox" checked={send} onChange={(e) => setSend(e.target.checked)} /> Send the email now
+          </label>
+          {!preview?.block && body() && <span className="muted" style={{ fontSize: 12.5 }}>Preview first to see the exact numbers.</span>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function AllocTable({ rows, showIpo, onResend, onCancel }: { rows: SeriesAllocationRow[]; showIpo: boolean; onResend: (a: SeriesAllocationRow) => void; onCancel: (a: SeriesAllocationRow) => void }) {
+  if (!rows.length) return <div className="muted" style={{ padding: '14px 20px' }}>Nothing given yet.</div>;
+  return (
+    <div style={{ overflowX: 'auto' }}>
+      <table className="table ser-tbl">
+        <thead><tr><th>Date</th>{showIpo && <th>IPO</th>}<th>Broker</th><th>Type</th><th>From – To</th><th className="num">Count</th><th>Email</th><th>Given by</th><th /></tr></thead>
+        <tbody>
+          {rows.map((a) => (
+            <tr key={a.id} style={a.status === 'cancelled' ? { opacity: 0.6 } : undefined}>
+              <td style={{ whiteSpace: 'nowrap' }}>{when(a.createdAt)}</td>
+              {showIpo && <td>{a.ipoSymbol}</td>}
+              <td>{a.brokerName}<div className="muted" style={{ fontSize: 12 }}>{a.toEmails}{a.ccEmails ? ` · cc ${a.ccEmails}` : ''}</div></td>
+              <td>{kindLabel(a.kind)}<div className="muted" style={{ fontSize: 12 }}>{a.member}</div></td>
+              <td className="mono" style={{ whiteSpace: 'nowrap' }}>{range(a.from, a.to, a.width)}</td>
+              <td className="num">{n(a.count)}</td>
+              <td><EmailChip a={a} />{a.status === 'cancelled' && a.cancelReason && <div className="muted" style={{ fontSize: 12 }}>{a.cancelReason}</div>}</td>
+              <td>{a.createdByName ?? '—'}</td>
+              <td style={{ whiteSpace: 'nowrap' }}>
+                {a.status !== 'cancelled' && <>
+                  <button className="btn btn-ghost btn-sm" onClick={() => onResend(a)}>{a.emailStatus === 'sent' ? 'Resend' : 'Send'}</button>
+                  <button className="btn btn-ghost btn-sm" onClick={() => onCancel(a)}>Cancel</button>
+                </>}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function ResendModal({ a, onClose, push, onDone }: { a: SeriesAllocationRow; onClose: () => void; push: Push; onDone: () => void }) {
+  const [to, setTo] = useState(a.toEmails);
+  const [cc, setCc] = useState(a.ccEmails ?? '');
+  const [replyTo, setReplyTo] = useState(a.replyTo ?? '');
+  const [busy, setBusy] = useState(false);
+  const go = async () => {
+    setBusy(true);
+    try {
+      const r = await api.resendSeriesAllocation({ id: a.id, to, cc, replyTo });
+      push(r.emailStatus === 'sent' ? 'Email sent.' : `The email did not go: ${r.emailError ?? 'unknown'}`, r.emailStatus === 'sent' ? 'ok' : 'err');
+      onDone();
+    } catch (e: any) { push(e.message, 'err'); } finally { setBusy(false); }
+  };
+  return (
+    <Modal title={`${a.emailStatus === 'sent' ? 'Resend' : 'Send'} email — ${a.brokerName}`} sub={`${kindLabel(a.kind)} ${range(a.from, a.to, a.width)} (${n(a.count)} numbers)`} onClose={onClose}>
+      <div className="form-grid one">
+        <div className="field"><label>To</label><input className="input" value={to} onChange={(e) => setTo(e.target.value)} /></div>
+        <div className="field"><label>CC</label><input className="input" value={cc} onChange={(e) => setCc(e.target.value)} /></div>
+        <div className="field"><label>Reply-To</label><input className="input" value={replyTo} onChange={(e) => setReplyTo(e.target.value)} /></div>
+      </div>
+      <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 14 }}>
+        <button className="btn btn-secondary" onClick={onClose}>Close</button>
+        <button className="btn btn-primary" disabled={busy} onClick={go}>Send email</button>
+      </div>
+    </Modal>
+  );
+}
+
+function CancelModal({ a, onClose, push, onDone }: { a: SeriesAllocationRow; onClose: () => void; push: Push; onDone: () => void }) {
+  const [reason, setReason] = useState('');
+  const [back, setBack] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const go = async () => {
+    setBusy(true);
+    try { await api.cancelSeriesAllocation({ id: a.id, reason, returnToPool: back }); push('Allocation cancelled.'); onDone(); }
+    catch (e: any) { push(e.message, 'err'); } finally { setBusy(false); }
+  };
+  return (
+    <Modal title={`Cancel — ${a.brokerName}`} sub={`${kindLabel(a.kind)} ${range(a.from, a.to, a.width)} (${n(a.count)} numbers)`} onClose={onClose}>
+      <div className="field"><label>Reason (optional)</label><input className="input" value={reason} onChange={(e) => setReason(e.target.value)} /></div>
+      <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', fontSize: 13.5, marginTop: 6 }}>
+        <input type="checkbox" checked={back} onChange={(e) => setBack(e.target.checked)} style={{ marginTop: 3 }} />
+        <span>Return these numbers to the free pool so they can be given again. <span className="muted">Only tick this if you are sure the broker has not printed or used any of them.</span></span>
+      </label>
+      <div className="muted" style={{ fontSize: 12.5, marginTop: 10 }}>The broker is not emailed about a cancellation. The record stays in the log.</div>
+      <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 14 }}>
+        <button className="btn btn-secondary" onClick={onClose}>Keep it</button>
+        <button className="btn btn-danger" disabled={busy} onClick={go}>Cancel allocation</button>
+      </div>
+    </Modal>
+  );
+}
+
+/* ── Records ──────────────────────────────────────────────────────────── */
+
+function RecordsView({ brokers, ipos, push }: { brokers: SeriesBroker[]; ipos: SeriesIpoOption[]; push: Push }) {
+  const [brokerId, setBrokerId] = useState('');
+  const [ipoId, setIpoId] = useState('');
+  const [rows, setRows] = useState<SeriesAllocationRow[] | null>(null);
+  const [resend, setResend] = useState<SeriesAllocationRow | null>(null);
+  const [cancel, setCancel] = useState<SeriesAllocationRow | null>(null);
+  const load = useCallback(() => {
+    setRows(null);
+    api.fetchSeriesAllocations({ ipoId, brokerId }).then(setRows).catch((e) => { push(e.message, 'err'); setRows([]); });
+  }, [ipoId, brokerId, push]);
+  useEffect(() => { load(); }, [load]);
+  const withGiven = ipos.filter((i) => i.allocationCount > 0);
+  const totals = useMemo(() => (rows ?? []).filter((r) => r.status === 'active').reduce((s, r) => s + r.count, 0), [rows]);
+  return (
+    <>
+      <div className="filter-row">
+        <div className="field" style={{ minWidth: 240 }}>
+          <label>Broker</label>
+          <select className="input" value={brokerId} onChange={(e) => setBrokerId(e.target.value)}>
+            <option value="">All brokers</option>
+            {brokers.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+          </select>
+        </div>
+        <div className="field" style={{ minWidth: 240 }}>
+          <label>IPO</label>
+          <select className="input" value={ipoId} onChange={(e) => setIpoId(e.target.value)}>
+            <option value="">All IPOs</option>
+            {withGiven.map((i) => <option key={i.id} value={i.id}>{i.symbol} — {i.name}</option>)}
+          </select>
+        </div>
+        <button className="btn btn-secondary" disabled={!rows?.length} onClick={() => api.exportSeriesAllocationsCsv({ ipoId, brokerId }, 'series').catch((e) => push(e.message, 'err'))}>Export to Excel</button>
+      </div>
+      <div className="card">
+        <div className="card-head">
+          <h3>Allocations</h3>
+          <span className="muted" style={{ fontSize: 13 }}>{rows ? `${n(rows.length)} records · ${n(totals)} numbers held` : ''}</span>
+        </div>
+        {!rows ? <Loader /> : <AllocTable rows={rows} showIpo onResend={setResend} onCancel={setCancel} />}
+      </div>
+      {resend && <ResendModal a={resend} onClose={() => setResend(null)} push={push} onDone={() => { setResend(null); load(); }} />}
+      {cancel && <CancelModal a={cancel} onClose={() => setCancel(null)} push={push} onDone={() => { setCancel(null); load(); }} />}
+    </>
+  );
+}
+
+/* ── Brokers ──────────────────────────────────────────────────────────── */
+
+function BrokersView({ brokers, push, reload }: { brokers: SeriesBroker[] | null; push: Push; reload: () => void }) {
+  const [edit, setEdit] = useState<SeriesBroker | 'new' | null>(null);
+  return (
+    <div className="card">
+      <div className="card-head">
+        <h3>Brokers</h3>
+        <button className="btn btn-primary btn-sm" onClick={() => setEdit('new')}>Add broker</button>
+      </div>
+      {!brokers ? <Loader /> : (
+        <div style={{ overflowX: 'auto' }}>
+          <table className="table ser-tbl">
+            <thead><tr><th>Name</th><th>Contact</th><th>Email</th><th>Default CC</th><th className="num">Allocations</th><th>Status</th><th /></tr></thead>
+            <tbody>
+              {brokers.map((b) => (
+                <tr key={b.id}>
+                  <td><b>{b.name}</b>{b.notes && <div className="muted" style={{ fontSize: 12 }}>{b.notes}</div>}</td>
+                  <td>{b.contactPerson ?? '—'}<div className="muted" style={{ fontSize: 12 }}>{b.mobile ?? ''}</div></td>
+                  <td>{b.emails}</td>
+                  <td>{b.defaultCc ?? '—'}</td>
+                  <td className="num">{b._count?.allocations ?? 0}</td>
+                  <td>{b.active ? <span className="st ok">Active</span> : <span className="st mut">Inactive</span>}</td>
+                  <td><button className="btn btn-ghost btn-sm" onClick={() => setEdit(b)}>Edit</button></td>
+                </tr>
+              ))}
+              {!brokers.length && <tr><td colSpan={7} className="muted">No broker yet.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {edit && <BrokerModal b={edit === 'new' ? null : edit} onClose={() => setEdit(null)} push={push} onDone={() => { setEdit(null); reload(); }} />}
+    </div>
+  );
+}
+
+function BrokerModal({ b, onClose, push, onDone }: { b: SeriesBroker | null; onClose: () => void; push: Push; onDone: () => void }) {
+  const [f, setF] = useState({
+    name: b?.name ?? '', contactPerson: b?.contactPerson ?? '', mobile: b?.mobile ?? '',
+    emails: b?.emails ?? '', defaultCc: b?.defaultCc ?? '', notes: b?.notes ?? '', active: b?.active ?? true,
+  });
+  const [busy, setBusy] = useState(false);
+  const set = (k: keyof typeof f, v: any) => setF((x) => ({ ...x, [k]: v }));
+  const save = async () => {
+    setBusy(true);
+    try {
+      if (b) await api.updateSeriesBroker({ id: b.id, ...f });
+      else await api.createSeriesBroker(f);
+      push(b ? 'Broker saved.' : 'Broker added.');
+      onDone();
+    } catch (e: any) { push(e.message, 'err'); } finally { setBusy(false); }
+  };
+  return (
+    <Modal title={b ? `Edit ${b.name}` : 'Add broker'} onClose={onClose}>
+      <div className="form-grid two">
+        <div className="field full"><label>Broker name</label><input className="input" value={f.name} onChange={(e) => set('name', e.target.value)} /></div>
+        <div className="field"><label>Contact person</label><input className="input" value={f.contactPerson} onChange={(e) => set('contactPerson', e.target.value)} /></div>
+        <div className="field"><label>Mobile</label><input className="input" inputMode="tel" value={f.mobile} onChange={(e) => set('mobile', e.target.value)} /></div>
+        <div className="field full"><label>Email</label><input className="input" value={f.emails} placeholder="one or more, comma-separated" onChange={(e) => set('emails', e.target.value)} /></div>
+        <div className="field full"><label>Default CC (optional)</label><input className="input" value={f.defaultCc} placeholder="pre-filled on every email; can be changed each time" onChange={(e) => set('defaultCc', e.target.value)} /></div>
+        <div className="field full"><label>Notes (optional)</label><input className="input" value={f.notes} onChange={(e) => set('notes', e.target.value)} /></div>
+      </div>
+      <label style={{ display: 'inline-flex', gap: 6, alignItems: 'center', fontSize: 13.5, marginTop: 4 }}>
+        <input type="checkbox" checked={f.active} onChange={(e) => set('active', e.target.checked)} /> Active (only active brokers can be given numbers)
+      </label>
+      <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 14 }}>
+        <button className="btn btn-secondary" onClick={onClose}>Close</button>
+        <button className="btn btn-primary" disabled={busy || !f.name.trim() || !f.emails.trim()} onClick={save}>{b ? 'Save' : 'Add broker'}</button>
+      </div>
+    </Modal>
+  );
+}
+
+/* ── Usage ────────────────────────────────────────────────────────────── */
+
+function UsageView({ ipoId }: { ipoId: string }) {
+  const [d, setD] = useState<{ registrarFileImported: boolean; rows: SeriesUsageRow[]; ipo: { symbol: string } } | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => { setD(null); setErr(null); api.fetchSeriesUsage(ipoId).then(setD).catch((e) => setErr(e.message)); }, [ipoId]);
+  if (err) return <div className="banner bad">{err}</div>;
+  if (!d) return <Loader />;
+  const tot = d.rows.reduce((s, r) => ({ count: s.count + r.count, used: s.used + r.used, allotted: s.allotted + r.allotted, rejected: s.rejected + r.rejected }), { count: 0, used: 0, allotted: 0, rejected: 0 });
+  return (
+    <>
+      {!d.registrarFileImported && <div className="banner info" style={{ marginBottom: 16 }}>The registrar’s allotment file for {d.ipo.symbol} has not been imported yet, so no number shows as used. Import it under Allotment → Import Allotment.</div>}
+      <div className="card">
+        <div className="card-head"><h3>Numbers given and used — {d.ipo.symbol}</h3></div>
+        {!d.rows.length ? <div className="muted" style={{ padding: '14px 20px' }}>No numbers were given for this IPO.</div> : (
+          <div style={{ overflowX: 'auto' }}>
+            <table className="table ser-tbl">
+              <thead><tr><th>Broker</th><th>Type</th><th>From – To</th><th className="num">Given</th><th className="num">Used</th><th className="num">Not used</th><th className="num">Allotted</th><th className="num">Rejected</th></tr></thead>
+              <tbody>
+                {d.rows.map((r) => (
+                  <tr key={r.id} style={r.status === 'cancelled' ? { opacity: 0.6 } : undefined}>
+                    <td>{r.brokerName}{r.status === 'cancelled' && <span className="st mut" style={{ marginLeft: 6 }}>Cancelled</span>}</td>
+                    <td>{kindLabel(r.kind)}</td>
+                    <td className="mono" style={{ whiteSpace: 'nowrap' }}>{range(r.from, r.to, r.width)}</td>
+                    <td className="num">{n(r.count)}</td>
+                    <td className="num">{n(r.used)}</td>
+                    <td className="num">{n(r.unused)}</td>
+                    <td className="num">{n(r.allotted)}</td>
+                    <td className="num">{n(r.rejected)}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot><tr className="tbl-total">
+                <td colSpan={3}>Total</td><td className="num">{n(tot.count)}</td><td className="num">{n(tot.used)}</td>
+                <td className="num">{n(Math.max(tot.count - tot.used, 0))}</td><td className="num">{n(tot.allotted)}</td><td className="num">{n(tot.rejected)}</td>
+              </tr></tfoot>
+            </table>
+          </div>
+        )}
+        <div className="muted" style={{ fontSize: 12.5, padding: '10px 20px' }}>
+          Used = the number appears in the registrar’s file for this IPO (as written, or zero-padded). A number the registrar wrote with a bank prefix is not counted.
+        </div>
+      </div>
+    </>
+  );
+}

@@ -29,6 +29,7 @@ export const PERMISSION_CATALOG = [
   { key: 'ipos.manage',                    label: 'Add New IPO · edit existing IPOs',                                                             group: 'IPO Management' },
   { key: 'ipos.import',                    label: 'Import from Excel',                                                                            group: 'IPO Management' },
   { key: 'ipos.operations',                label: 'IPO Operations (Start Bid / Start Print / Is Active toggles)',                                 group: 'IPO Management' },
+  { key: 'series.manage',                  label: 'Series (broker application numbers) — platform team only',                                   group: 'IPO Management' },
   { key: 'gmp.log.view',                   label: 'GMP Log & Contributors',                                                                       group: 'IPO Management' },
   { key: 'gmp.feed.view',                  label: 'GMP Feed',                                                                                     group: 'IPO Management' },
   { key: 'gmp.submit',                     label: 'Enter GMP values (via /gmp/entry — separate from admin sidebar)',                              group: 'IPO Management' },

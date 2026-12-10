@@ -30,6 +30,7 @@ const NAV: NavNode[] = [
     { href: '/admin/catalog/operations', label: 'IPO Operations', perm: 'ipos.operations' },
     { href: '/admin/subscription-report', label: 'Subscription Report' },
     { href: '/admin/ipo-pipeline', label: 'IPO Pipeline' },
+    { href: '/admin/series', label: 'Series', perm: 'series.manage' },
     { href: '/admin/catalog/gmp-log', label: 'GMP Log & Contributors', perm: 'gmp.log.view' },
     { href: '/admin/catalog/gmp-feed', label: 'GMP Feed', perm: 'gmp.feed.view' },
     { href: '/admin/masters/ipo-category', label: 'IPO Category', perm: 'masters.ipo-category.manage' },

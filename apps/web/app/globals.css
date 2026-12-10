@@ -8294,3 +8294,7 @@ a.db-ipo:hover { color: var(--brand); text-decoration: underline; }
 .ppl-card-list { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-muted); border-top: 1px solid var(--border); padding-top: 8px; }
 .ppl-card-list em { font-style: normal; color: var(--text); font-weight: 600; }
 .ppl-card-more { font-size: 13px; font-weight: 600; color: var(--brand); }
+
+/* Admin → Series (2026-12-10): number columns read right-aligned in tabular figures. */
+.ser-tbl th.num, .ser-tbl td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ser-tbl td.mono { font-variant-numeric: tabular-nums; }

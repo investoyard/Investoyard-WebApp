@@ -992,8 +992,38 @@ cd apps/mobile && npx tsc --noEmit                 # mobile typecheck
 - **BSE SME**: BSE's API refuses this server (403).
 - A "Ready to add" flag for a company that has filed its RHP and is not in the catalogue (offered in the plan, not built).
 
+## Series — application numbers given to brokers (2026-12-10)
+
+**Sir's ask**: some brokers use OUR application numbers in their own software; Sir used to split the series in Excel and mail it. Now: a broker list, the full blocks per IPO, "pick broker + IPO + count" → the system takes the next free block, emails it (with CC and Reply-To), and keeps the record. **Admin → IPO Management → Series** (`/admin/series`), tabs Allocate · Records · Brokers · Usage.
+
+**Operator decisions (2026-12-10)**:
+- Sir's blocks from the merchant banker can CONTAIN our own printing / online ranges (case A) or be separate (case B); the system handles both — **every `extra.pdfSeries` and `extra.onlineSeries` row on the IPO is kept out automatically**, whichever partner or form type, live or not.
+- Sir picks the form type per allocation (Syndicate ASBA · Physical Resident · Shareholders · Online Apply).
+- Email: From–To per range with its type, plus the IPO's basic details only (name, board, dates, price, lot, exchanges, syndicate member).
+- **One continuous block per allocation, never split.** If no free run is big enough the screen says the largest run.
+- Cancel keeps the numbers out of the pool by default; a "return to pool" tick frees them (only when sure the broker used none).
+- **Super Admin and our Staff only.** Reply-To is chosen at allocation time (the last one used is remembered in the browser).
+
+**How it works**
+- **`packages/shared-types/src/seriesAlloc.ts` is the arithmetic** (17 tests): `mergeRanges` / `subtractRanges` / `intersectRanges`, `pickBlock` (lowest gap that fits), `ourSeriesRanges(extra)`, `freeInStock`, `stockSummary`, `seriesConflicts`, email-list helpers.
+  - **An `extra` series row with no "to" is OPEN-ENDED and reserves everything from its `from` up**, because `nextSeriesNumber` counts upwards with no limit when `to` is blank. Treating it as one number would hand a broker numbers our own forms will reach.
+  - Numbers are integers (≤ 15 digits); `width` keeps a leading-zero series' display width only.
+- **Tables**: `SeriesBroker` (name unique, emails comma-separated, defaultCc, active) · `IpoSeriesStock` (ipoId, member, kind, fromNo/toNo BigInt, width; blocks of one IPO may not overlap) · `SeriesAllocation` (never deleted; member/kind/range copied at the time; status active|cancelled, returnedToPool, to/cc/replyTo, emailStatus sent|failed|dev, sendCount). Not tenant-scoped; no RLS.
+- **`apps/api/src/modules/series/`**: allocation picks and writes under `pg_advisory_xact_lock('broker-series:<ipoId>')`, so two at once can never overlap (proved: two parallel 1,000-number allocations got 48143001–48144000 and 48144001–48145000). **The email is sent AFTER the write**: a failed email leaves the block with the broker and a Resend button.
+- **Routes** `/admin/series/*` — brokers, brokers/update, ipos, ipo, stock, stock/delete, preview, allocate, resend, cancel, allocations, allocations.csv, usage. **Guarded by `series.manage` AND `SuperadminGuard` (scope all)**, so no partner role can reach them.
+- **`EmailService` now takes `cc` and `replyTo`** (recorded in the message log's meta).
+- **The IPO form warns** on the Application Series tab when its printing / online range runs into a block a broker holds (needs `series.manage` to fetch the blocks); the Series screen shows the same warning.
+- **Usage tab** reads the registrar's allotment file: per block, numbers used (as written, same digit count, or zero-padded), not used, allotted, rejected. A bank-prefixed number is not counted.
+  - **THE PADDED QUERY MUST READ THE INDEX FIRST.** `count(*) FILTER (WHERE "allottedShares" …)` over the `'0'..'1'` range made Postgres fetch every padded row (~5 lakh on JPL) to find 3: **12.8 s per block**. A `MATERIALIZED` CTE selects the matching application numbers from the index alone, then joins for the flags, once per IPO: **~0.65 s for two JPL blocks** (measured after deploy). The first read of rows not yet in memory can take several seconds; that is disk, not the query.
+- **Permission `series.manage`** is in the catalog (IPO Management), `STAFF_PERMS` in ensure-roles, and was added to the platform Staff role by a guarded SQL append (not by running ensure-roles, which would overwrite any role edits). Super Admin has `*`. Platform Admin deliberately does not have it.
+
+**Verified**: 17 + 4 tests; a 20-check end-to-end run on the real database with a throwaway broker on JPL (email stubbed, all rows deleted after): our 2.3 lakh own numbers excluded from a 7 lakh block, a 2 lakh request jumped past our ranges to 48343001–48543000, cancel-and-keep not reused, cancel-and-return reused, CSV, usage equal to a direct count (5,277).
+
+**Not done**: no broker portal (email only); the broker is not emailed about a cancellation.
+
 ## Open items
 - **PARTNER API — the partner's 2026-12-07 asks**: the application lookup and the one-call modify (lots, price, UPI, demat, PAN, name; NSE timestamp now kept and sent back) are LIVE. **Multiple bids (Bid 1–3) are on hold** until the operator has spoken to Sir. See *The application lookup* and *One modify for lots, price, UPI, demat, PAN and name*.
+- **SERIES (broker application numbers)**: live 2026-12-10 — see *Series — application numbers given to brokers*. Needs real brokers and blocks entered; SMTP deliverability caveat applies (SendClean not in investoyard.com SPF).
 - **IPO PIPELINE**: Mainboard (SEBI) and SME (NSE Emerge) are live, with DRHP size/BRLMs, logos and "Add to IPO catalogue" (2026-12-09). Not done: BSE SME (blocked).
 - **PARTNER API — left from 2026-11-23**: nothing of Sir's two asks. Worth knowing: only SIHL and Prudent Corporate are switched on; a new partner starts OFF and must be switched on in Partner API → API Access before its keys work.
 - **PARTNER BID API — what live bidding still waits on (2026-11-20).** Code for Phases 0–3 is built, deployed and committed; none of the rest is code. **NSE UAT credentials and certification** (the AIRAN FINSTOCKS logins are of unknown environment) · **counsel** on partners distributing through our membership and the prior-instruction duty · **the exchange member's written agreement** · **member logins for the pilot IPO** (JPL and ARDEE name Dam Capital / Axis Capital; only AIRAN FINSTOCKS exists, so `resolveBidRoute` refuses every IPO today). Then: the partner's limits in the panel → a live key with an IP allowlist → `PARTNER_BIDS_LIVE=true`.

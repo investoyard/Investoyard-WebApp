@@ -10,6 +10,10 @@ export interface EmailAttachment {
 }
 export interface EmailMessage {
   to: string;
+  /** comma-separated; recorded in the delivery log with the message */
+  cc?: string;
+  /** where the recipient's reply goes (the From stays our sending address) */
+  replyTo?: string;
   subject: string;
   text?: string;
   html?: string;
@@ -47,7 +51,9 @@ export class EmailService {
       status: res.sent ? 'sent' : res.dev ? 'dev' : 'failed',
       tenantId: opts?.tenantId, templateKey: opts?.templateKey, isTest: opts?.isTest,
       provider: 'smtp', error: res.error,
-      meta: msg.attachments?.length ? { attachments: msg.attachments.length } : undefined,
+      meta: msg.attachments?.length || msg.cc || msg.replyTo
+        ? { ...(msg.attachments?.length ? { attachments: msg.attachments.length } : {}), ...(msg.cc ? { cc: msg.cc } : {}), ...(msg.replyTo ? { replyTo: msg.replyTo } : {}) }
+        : undefined,
     });
     return res;
   }
@@ -78,6 +84,8 @@ export class EmailService {
       await transport.sendMail({
         from: `"${fromName}" <${fromEmail}>`,
         to: msg.to,
+        cc: msg.cc || undefined,
+        replyTo: msg.replyTo || undefined,
         subject: msg.subject,
         text: msg.text,
         html: msg.html,

@@ -16,7 +16,7 @@ import { CardReviewModal } from '@/components/CardReviewModal';
 import { Icon } from '@/components/Icon';
 import { ipoPhase } from '@/lib/format';
 import * as api from '@/lib/tenants-admin';
-import { pollTimeToHhmm, pollHhmmToMin, pollWindowProblem, POLL_ENVELOPE_FROM_MIN, POLL_ENVELOPE_TO_MIN, computeIssue, CATEGORY_LABELS, exchangesFor, minApplicationShares, minAllotmentShares, offerTotals, totalSharesAt, sponsorBankNames, ASBA_SERIES_LABEL, ASBA_SERIES_KINDS, ASBA_SERIES_FALLBACK, activeSeriesMember, normSeriesKind, seriesIssues, seriesFallbackNote, type AsbaSeriesKind, type IssueInputs, type LegBasis, type CarveoutBasis, type OfferSource, istToday } from '@investoyard/shared-types';
+import { pollTimeToHhmm, pollHhmmToMin, pollWindowProblem, POLL_ENVELOPE_FROM_MIN, POLL_ENVELOPE_TO_MIN, computeIssue, CATEGORY_LABELS, exchangesFor, minApplicationShares, minAllotmentShares, offerTotals, totalSharesAt, sponsorBankNames, ASBA_SERIES_LABEL, ASBA_SERIES_KINDS, ASBA_SERIES_FALLBACK, activeSeriesMember, normSeriesKind, seriesIssues, seriesFallbackNote, type AsbaSeriesKind, type IssueInputs, type LegBasis, type CarveoutBasis, type OfferSource, istToday, seriesConflicts } from '@investoyard/shared-types';
 
 type IconName = Parameters<typeof Icon>[0]['name'];
 const DOC_TYPES = ['RHP', 'DRHP', 'Prospectus', 'Anchor allocation', 'Financials', 'Other'] as const;
@@ -444,6 +444,14 @@ export function IpoForm({ ipoId }: { ipoId?: string }) {
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  // Blocks of OUR application numbers given to brokers (Admin -> Series, 2026-12-10).
+  // If this form's printing / online range runs into one, our own forms would
+  // reuse numbers a broker already holds -- warn on the series tab.
+  const [brokerBlocks, setBrokerBlocks] = useState<api.SeriesAllocationRow[]>([]);
+  useEffect(() => {
+    if (!ipoId || !operatorCan(me, 'series.manage')) { setBrokerBlocks([]); return; }
+    api.fetchSeriesAllocations({ ipoId }).then(setBrokerBlocks).catch(() => setBrokerBlocks([]));
+  }, [ipoId, me]);
 
   useEffect(() => {
     if (!ipoId) { initial.current = blankForm(); return; }
@@ -3175,6 +3183,18 @@ export function IpoForm({ ipoId }: { ipoId?: string }) {
         {/* ================= IPO Application Series ================= */}
         {tab === 'docs' && (
           <div className="fstack">
+            {(() => {
+              const clash = seriesConflicts({ pdfSeries: form.pdfSeries, onlineSeries: form.onlineSeries },
+                brokerBlocks.map((a) => ({ id: a.id, label: `${a.brokerName} (${a.from}–${a.to})`, from: a.from, to: a.to, status: a.status, returnedToPool: a.returnedToPool })));
+              return clash.length ? (
+                <div className="banner bad">
+                  <div>
+                    <b>These numbers are already given to a broker.</b> Our own forms would reuse them. Change the range below, or cancel the broker’s block under IPO Management → Series.
+                    <ul style={{ margin: '6px 0 0 18px' }}>{clash.map((c, i) => <li key={i}>{c.ours} overlaps {c.given}: {c.range.from}–{c.range.to}</li>)}</ul>
+                  </div>
+                </div>
+              ) : null;
+            })()}
             {pdfSeriesPanel()}
             {seriesPanel('Application Series — Online Apply', 'Ranges per syndicate member; the active one is used for online applications.', 'onlineSeries', 'onlineActive')}
           </div>

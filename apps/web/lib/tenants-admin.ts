@@ -2047,3 +2047,70 @@ export const addPipelineToCatalogue = (id: string, symbol: string, name: string)
   authed<{ symbol: string; ipoId: string; detail: any }>(`${API}/admin/ipo-pipeline/add-to-catalogue`, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ id, symbol, name }) });
 export const runPipeline = (kind: 'lists' | 'status' | 'backfill' | 'sme' | 'yearly' | 'details') =>
   authed<{ started: boolean; reason?: string }>(`${API}/admin/ipo-pipeline/run`, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ kind }) });
+
+/* ── Series: application numbers given to brokers (2026-12-10) ─────────── */
+
+export interface SeriesBroker {
+  id: string; name: string; contactPerson: string | null; mobile: string | null;
+  emails: string; defaultCc: string | null; active: boolean; notes: string | null;
+  _count?: { allocations: number };
+}
+export interface SeriesIpoOption {
+  id: string; symbol: string; name: string; type: string; openDate: string | null; closeDate: string | null;
+  stockCount: number; allocationCount: number;
+}
+export interface SeriesAllocationRow {
+  id: string; ipoId: string; brokerId: string; brokerName: string | null; ipoSymbol: string | null; ipoName: string | null;
+  member: string; kind: string; from: number; to: number; width: number; count: number;
+  status: 'active' | 'cancelled'; returnedToPool: boolean; cancelledAt: string | null; cancelReason: string | null; cancelledByName: string | null;
+  toEmails: string; ccEmails: string | null; replyTo: string | null;
+  emailStatus: 'sent' | 'failed' | 'dev' | null; emailError: string | null; sentAt: string | null; sendCount: number;
+  note: string | null; createdByName: string | null; createdAt: string;
+}
+export interface SeriesStockRow {
+  id: string; member: string; kind: string; from: number; to: number; width: number; note: string | null;
+  total: number; ours: number; given: number; free: number; largestFree: number; nextFrom: number | null;
+}
+export interface SeriesIpoDetail {
+  ipo: { id: string; name: string; symbol: string; type: string; exchanges: string[]; openDate: string | null; closeDate: string | null; priceBandMin: number | null; priceBandMax: number | null; lotSize: number | null };
+  members: string[];
+  ours: { label: string; range: { from: number; to: number } }[];
+  stock: SeriesStockRow[];
+  series: { member: string; kind: string; free: number; largest: number; next: number | null; width: number }[];
+  allocations: SeriesAllocationRow[];
+  conflicts: { ours: string; given: string; range: { from: number; to: number } }[];
+}
+export interface SeriesAllocateBody {
+  ipoId: string; brokerId: string; member: string; kind: string; count: number;
+  to?: string; cc?: string; replyTo?: string; note?: string; send?: boolean;
+}
+export interface SeriesUsageRow {
+  id: string; brokerName: string | null; member: string; kind: string; status: string;
+  from: number; to: number; width: number; count: number; used: number; unused: number; allotted: number; rejected: number;
+}
+
+const postJ = <T,>(path: string, body: unknown) =>
+  authed<T>(`${API}${path}`, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(body) });
+
+export const fetchSeriesBrokers = () => authed<SeriesBroker[]>(`${API}/admin/series/brokers`, { method: 'GET' });
+export const createSeriesBroker = (b: Omit<SeriesBroker, 'id' | '_count'>) => postJ<SeriesBroker>('/admin/series/brokers', b);
+export const updateSeriesBroker = (b: Partial<SeriesBroker> & { id: string }) => postJ<SeriesBroker>('/admin/series/brokers/update', b);
+export const fetchSeriesIpos = (q = '') => authed<SeriesIpoOption[]>(`${API}/admin/series/ipos?q=${encodeURIComponent(q)}`, { method: 'GET' });
+export const fetchSeriesIpo = (id: string) => authed<SeriesIpoDetail>(`${API}/admin/series/ipo?id=${encodeURIComponent(id)}`, { method: 'GET' });
+export const addSeriesStock = (b: { ipoId: string; member: string; kind: string; from: string; to: string; note?: string }) => postJ<any>('/admin/series/stock', b);
+export const deleteSeriesStock = (id: string) => postJ<{ ok: boolean }>('/admin/series/stock/delete', { id });
+export const previewSeriesAllocation = (b: SeriesAllocateBody) => postJ<{
+  block: { from: number; to: number; width: number; fromText: string; toText: string } | null;
+  largest: number;
+  broker: { name: string; emails: string; defaultCc: string | null };
+  email?: { subject: string; html: string };
+}>('/admin/series/preview', b);
+export const allocateSeries = (b: SeriesAllocateBody) => postJ<SeriesAllocationRow>('/admin/series/allocate', b);
+export const resendSeriesAllocation = (b: { id: string; to?: string; cc?: string; replyTo?: string }) => postJ<SeriesAllocationRow>('/admin/series/resend', b);
+export const cancelSeriesAllocation = (b: { id: string; reason?: string; returnToPool?: boolean }) => postJ<SeriesAllocationRow>('/admin/series/cancel', b);
+export const fetchSeriesAllocations = (f: { ipoId?: string; brokerId?: string }) =>
+  authed<SeriesAllocationRow[]>(`${API}/admin/series/allocations?ipoId=${encodeURIComponent(f.ipoId ?? '')}&brokerId=${encodeURIComponent(f.brokerId ?? '')}`, { method: 'GET' });
+export const exportSeriesAllocationsCsv = (f: { ipoId?: string; brokerId?: string }, name: string) =>
+  downloadCsv(`${API}/admin/series/allocations.csv?ipoId=${encodeURIComponent(f.ipoId ?? '')}&brokerId=${encodeURIComponent(f.brokerId ?? '')}`, `${name || 'series'}-allocations-${new Date().toISOString().slice(0, 10)}.csv`);
+export const fetchSeriesUsage = (ipoId: string) =>
+  authed<{ ipo: { id: string; symbol: string; name: string }; registrarFileImported: boolean; rows: SeriesUsageRow[] }>(`${API}/admin/series/usage?ipoId=${encodeURIComponent(ipoId)}`, { method: 'GET' });

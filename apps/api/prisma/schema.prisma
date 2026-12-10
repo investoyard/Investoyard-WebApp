@@ -995,6 +995,8 @@ model Ipo {
   allotmentRecords     AllotmentRecord[]
   allotmentImports     AllotmentImport[]
   allotmentArchive     AllotmentArchive?
+  seriesStock          IpoSeriesStock[]
+  seriesAllocations    SeriesAllocation[]
   createdAt            DateTime          @default(now()) @db.Timestamptz(3)
   updatedAt            DateTime          @updatedAt @db.Timestamptz(3)
 }
@@ -1805,4 +1807,84 @@ model IpoPipelineRun {
   error      String?
 
   @@index([kind, startedAt])
+}
+
+/// Brokers who use OUR application numbers in their own software (2026-12-10).
+/// Sir allocates them blocks per IPO from Admin -> IPO Management -> Series.
+/// Not a partner tenant: some are partners too, most are not.
+model SeriesBroker {
+  id            String             @id @default(uuid())
+  name          String             @unique
+  contactPerson String?
+  mobile        String?
+  /// one or more addresses, comma-separated; every allocation email goes to all of them
+  emails        String
+  /// pre-filled as CC on every allocation email (editable each time)
+  defaultCc     String?
+  active        Boolean            @default(true)
+  notes         String?
+  createdAt     DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime           @updatedAt @db.Timestamptz(3)
+  allocations   SeriesAllocation[]
+}
+
+/// The full blocks of application numbers Sir received for an IPO (2026-12-10).
+/// Our own printing / online ranges (Ipo.extra.pdfSeries / onlineSeries) may sit
+/// inside a block; they are kept out of what brokers get automatically.
+model IpoSeriesStock {
+  id          String   @id @default(uuid())
+  ipoId       String
+  ipo         Ipo      @relation(fields: [ipoId], references: [id], onDelete: Cascade)
+  /// the syndicate member the block came from
+  member      String
+  /// syndicate | resident | shareholder | online
+  kind        String
+  fromNo      BigInt
+  toNo        BigInt
+  /// digit count when the series starts with a zero, else 0 (display only)
+  width       Int      @default(0)
+  note        String?
+  createdById String?
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([ipoId])
+}
+
+/// One block of application numbers given to a broker, and the email that told them (2026-12-10).
+/// Never deleted: a cancelled block stays on record, and keeps its numbers out of
+/// the free pool unless it was returned (`returnedToPool`).
+model SeriesAllocation {
+  id              String       @id @default(uuid())
+  ipoId           String
+  ipo             Ipo          @relation(fields: [ipoId], references: [id], onDelete: Restrict)
+  brokerId        String
+  broker          SeriesBroker @relation(fields: [brokerId], references: [id], onDelete: Restrict)
+  /// copied from the stock row at the time, so the record reads the same if the stock is edited later
+  member          String
+  kind            String
+  fromNo          BigInt
+  toNo            BigInt
+  width           Int          @default(0)
+  count           Int
+  /// active | cancelled
+  status          String       @default("active")
+  returnedToPool  Boolean      @default(false)
+  cancelledAt     DateTime?    @db.Timestamptz(3)
+  cancelReason    String?
+  cancelledByName String?
+  toEmails        String
+  ccEmails        String?
+  replyTo         String?
+  /// sent | failed | dev (email not configured)
+  emailStatus     String?
+  emailError      String?
+  sentAt          DateTime?    @db.Timestamptz(3)
+  sendCount       Int          @default(0)
+  note            String?
+  createdById     String?
+  createdByName   String?
+  createdAt       DateTime     @default(now()) @db.Timestamptz(3)
+
+  @@index([ipoId])
+  @@index([brokerId])
 }

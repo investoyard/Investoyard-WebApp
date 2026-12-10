@@ -58,6 +58,10 @@ const STAFF_PERMS = [
   'masters.registrars.manage',
   'masters.sponsor-banks.manage',
   'masters.ipo-category.manage',
+  // Series: give brokers blocks of our application numbers and email them
+  // (2026-12-10). Super Admin and our Staff only (operator) -- not platform
+  // Admin, and never a partner role.
+  'series.manage',
 ];
 
 /** Partner-tenant Admin — sensible perms for a partner or white-label
