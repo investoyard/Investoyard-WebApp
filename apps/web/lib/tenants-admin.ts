@@ -2036,5 +2036,14 @@ export const attachPipelineDocs = (id: string, types: string[]) =>
 /** Bulk attach for every linked IPO. `dryRun: true` only counts; nothing is replaced either way. */
 export const attachAllPipelineDocs = (dryRun: boolean) =>
   authed<{ ipos: number; documents: number; byType: Record<string, number>; dryRun: boolean }>(`${API}/admin/ipo-pipeline/attach-all`, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ dryRun }) });
-export const runPipeline = (kind: 'lists' | 'status' | 'backfill' | 'sme' | 'yearly') =>
+/** Read this company's newest DRHP / RHP cover pages now (2026-12-09). Returns the refreshed detail. */
+export const readPipelineDetails = (id: string) =>
+  authed<any>(`${API}/admin/ipo-pipeline/read`, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ id }) });
+/** Set the company's logo: an uploaded file's URL, remove it, or search its website again. */
+export const setPipelineLogo = (id: string, action: 'upload' | 'remove' | 'auto', logoUrl?: string) =>
+  authed<any>(`${API}/admin/ipo-pipeline/logo`, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ id, action, logoUrl }) });
+/** Create the IPO hidden, prefilled from the DRHP, and link it. */
+export const addPipelineToCatalogue = (id: string, symbol: string, name: string) =>
+  authed<{ symbol: string; ipoId: string; detail: any }>(`${API}/admin/ipo-pipeline/add-to-catalogue`, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ id, symbol, name }) });
+export const runPipeline = (kind: 'lists' | 'status' | 'backfill' | 'sme' | 'yearly' | 'details') =>
   authed<{ started: boolean; reason?: string }>(`${API}/admin/ipo-pipeline/run`, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ kind }) });

@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { tenantContext } from '../../common/tenant-context';
 import { AlertsService } from '../alerts/alerts.service';
@@ -11,7 +11,10 @@ import { pdfItems } from './pdf-items';
 import { applyNseSme, groupNseSme, nseRangeDate, type NseOfferDocRow } from './nse-sme';
 import { attachPlan } from './attach-plan';
 import { approvalEmail } from './approval-email';
-import { istToday } from '@investoyard/shared-types';
+import { istToday, pipelineSizeText, type PipelineDetails } from '@investoyard/shared-types';
+import { Prisma } from '@prisma/client';
+import { draftExchanges, draftExtra, issueSizeCrOf, matchMaster, suggestSymbol } from './catalogue-draft';
+import { PipelineDetailsService, StopBatch } from './pipeline-details.service';
 
 /**
  * NSE Emerge — the SME source (2026-12-08). NSE serves its JSON only to a
@@ -53,7 +56,9 @@ const BACKFILL_DAYS = 730;
 const MAX_PDF_BYTES = 25 * 1024 * 1024;
 const ALERT_KEY = 'pipeline:sebi';
 
-export type RunKind = 'lists' | 'status' | 'backfill' | 'sme' | 'yearly';
+export type RunKind = 'lists' | 'status' | 'backfill' | 'sme' | 'yearly' | 'details';
+/** DRHP cover pages read per run (2026-12-09) — every 30 minutes, so a backlog of ~230 clears in under a day. */
+const DRHP_READS_PER_RUN = 12;
 
 class SebiBlocked extends Error {
   constructor() { super('SEBI’s firewall answered "Unauthorized Request Blocked" — the run stopped and will try again later.'); }
@@ -85,7 +90,7 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
   private busy = false;
   private lastRequestAt = 0;
 
-  constructor(private prisma: PrismaService, private alerts: AlertsService) {}
+  constructor(private prisma: PrismaService, private alerts: AlertsService, private details: PipelineDetailsService) {}
 
   private db(): any { return this.prisma as any; }
 
@@ -124,6 +129,7 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
     if (!sme || Date.now() - new Date(sme.startedAt).getTime() > LIST_EVERY_MS) await this.run('sme');
     const yearly = await this.lastRun(['yearly']);
     if (!yearly || Date.now() - new Date(yearly.startedAt).getTime() > YEARLY_EVERY_MS) await this.run('yearly');
+    await this.run('details');
   }
 
   /** One run, never two at once. Used by the timer and by the admin's "Run now". */
@@ -134,6 +140,7 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
       if (kind === 'status') await this.runStatus();
       else if (kind === 'sme') await this.runSme();
       else if (kind === 'yearly') await this.runYearly();
+      else if (kind === 'details') await this.runDetails();
       else await this.runLists(kind === 'backfill' ? BACKFILL_DAYS : 0);
       return { started: true };
     } finally {
@@ -306,6 +313,69 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
         data: { pdfUrl: pdfUrl ?? '', abridgedUrl: d.abridgedUrl ?? abridgedUrl },
       }));
     }
+  }
+
+  /* ── DRHP cover pages (2026-12-09) ───────────────────────────────────── */
+
+  /**
+   * Read the newest offer document of a few recent companies not yet in the
+   * catalogue (size, BRLMs, website → logo). Skipped silently while Claude AI
+   * is not set up; a run that found nothing to read leaves no log row.
+   */
+  private async runDetails() {
+    if (!(await this.details.ai())) return;
+    const ids = await this.details.candidates(DRHP_READS_PER_RUN);
+    if (!ids.length) return;
+    const run = await this.startRun('details');
+    let ok = 0;
+    const problems: string[] = [];
+    let error: string | null = null;
+    for (const id of ids) {
+      try { await this.details.readOne(id, (url, referer) => this.get(url, { referer })); ok++; }
+      catch (e: any) {
+        if (e instanceof StopBatch) { error = e.message; break; }
+        problems.push(String(e?.message ?? e).slice(0, 200));
+      }
+    }
+    await this.finishRun(run.id, { ok: !error, rows: ids.length, added: ok, problems: problems.length ? problems : undefined, error });
+  }
+
+  /** POST /admin/ipo-pipeline/read — read this company's newest offer document now. */
+  async readDetailsNow(actorId: string, id: string) {
+    try {
+      await this.details.readOne(String(id ?? ''), (url, referer) => this.get(url, { referer }));
+    } catch (e: any) {
+      throw new BadRequestException(`Could not read the document: ${String(e?.message ?? e)}`);
+    }
+    await this.prisma.auditLog.create({ data: { action: 'ipo-pipeline.read', actorId, targetType: 'ipo-pipeline', targetId: String(id) } }).catch(() => { /* best-effort */ });
+    return this.adminDetail(String(id));
+  }
+
+  /**
+   * POST /admin/ipo-pipeline/logo — upload (a file already stored by /admin/upload),
+   * remove (and stop the automatic search), or search the website again.
+   */
+  async setLogo(actorId: string, dto: { id: string; action: 'upload' | 'remove' | 'auto'; logoUrl?: string }) {
+    const r: any = await tenantContext.runUnscoped(() => this.db().ipoPipeline.findUnique({ where: { id: String(dto.id ?? '') } }));
+    if (!r) throw new NotFoundException('No such pipeline record.');
+    if (dto.action === 'upload') {
+      const url = String(dto.logoUrl ?? '');
+      if (!/^https?:\/\/[^/]+\/api\/uploads\/[a-f0-9-]{8,}\.(png|jpe?g|webp|svg|ico)$/i.test(url)) throw new BadRequestException('Upload the image first; the logo must be one of our uploaded files.');
+      await tenantContext.runUnscoped(() => this.db().ipoPipeline.update({ where: { id: r.id }, data: { logoUrl: url, logoSource: 'upload' } }));
+    } else if (dto.action === 'remove') {
+      await tenantContext.runUnscoped(() => this.db().ipoPipeline.update({ where: { id: r.id }, data: { logoUrl: null, logoSource: 'removed' } }));
+    } else if (dto.action === 'auto') {
+      const website = (r.details as any)?.website;
+      if (!website) throw new BadRequestException('No website is known for this company — read its DRHP first, or upload a logo.');
+      const url = await this.details.autoLogo(r.id, website).catch(() => null);
+      if (!url) throw new BadRequestException(`No usable logo was found on ${website} (it needs a square image of at least 96 px). Upload one instead.`);
+    } else {
+      throw new BadRequestException('action must be upload, remove or auto.');
+    }
+    await this.prisma.auditLog.create({
+      data: { action: 'ipo-pipeline.logo', actorId, targetType: 'ipo-pipeline', targetId: r.id, targetLabel: r.company, detail: { action: dto.action } as any },
+    }).catch(() => { /* best-effort */ });
+    return this.adminDetail(r.id);
   }
 
   /* ── the weekly status report ───────────────────────────────────────── */
@@ -634,10 +704,10 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
     return new Map([...(await this.ipoInfo(ids))].map(([id, i]) => [id, i.symbol]));
   }
 
-  private async ipoInfo(ids: string[]): Promise<Map<string, { symbol: string; openDate: string | null }>> {
+  private async ipoInfo(ids: string[]): Promise<Map<string, { symbol: string; openDate: string | null; logoUrl: string | null }>> {
     if (!ids.length) return new Map();
-    const ipos = await tenantContext.runUnscoped(() => this.prisma.ipo.findMany({ where: { id: { in: ids } }, select: { id: true, symbol: true, openDate: true } }));
-    return new Map(ipos.map((i) => [i.id, { symbol: i.symbol, openDate: i.openDate ? i.openDate.toISOString().slice(0, 10) : null }]));
+    const ipos = await tenantContext.runUnscoped(() => this.prisma.ipo.findMany({ where: { id: { in: ids } }, select: { id: true, symbol: true, openDate: true, logoUrl: true } }));
+    return new Map(ipos.map((i) => [i.id, { symbol: i.symbol, openDate: i.openDate ? i.openDate.toISOString().slice(0, 10) : null, logoUrl: i.logoUrl ?? null }]));
   }
 
   /** GET /ipo-pipeline — the public list: not hidden, with SEBI's links. */
@@ -666,6 +736,9 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
         // moves an issue that has opened to its own group
         ipoOpenDate: (r.ipoId ? info.get(r.ipoId)?.openDate : null) ?? r.issueOpenDate ?? null,
         documents: r.documents.map((d: any) => ({ kind: d.kind, filedOn: d.filedOn, title: d.title, url: d.pdfUrl || d.pageUrl, pageUrl: d.pageUrl, abridgedUrl: d.abridgedUrl })),
+        // 2026-12-09: the company's own logo (uploaded or found), else its catalogue IPO's;
+        // size and BRLMs as its DRHP states them. Only what is set is sent, to keep the list small.
+        ...publicExtras(r, r.ipoId ? info.get(r.ipoId)?.logoUrl ?? null : null),
       })),
     };
   }
@@ -788,7 +861,97 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
     if (!r) throw new NotFoundException('No such pipeline record.');
     const symbols = await this.ipoSymbols(r.ipoId ? [r.ipoId] : []);
     const plan = r.ipoId ? attachPlan(r.documents, await this.ipoDocs(r.ipoId)) : [];
-    return { ...r, ipoSymbol: r.ipoId ? symbols.get(r.ipoId) ?? null : null, attachPlan: plan };
+    const linkedLogo = r.ipoId ? (await this.ipoInfo([r.ipoId])).get(r.ipoId)?.logoUrl ?? null : null;
+    return {
+      ...r,
+      ipoSymbol: r.ipoId ? symbols.get(r.ipoId) ?? null : null,
+      attachPlan: plan,
+      linkedLogoUrl: linkedLogo,
+      sizeText: pipelineSizeText(r.details as PipelineDetails | null),
+      aiReady: !!(await this.details.ai()),
+      catalogueDraft: r.ipoId ? null : await this.catalogueDraft(r),
+    };
+  }
+
+  /**
+   * What "Add to IPO catalogue" would create (2026-12-09): a suggested symbol,
+   * the BRLMs and registrar matched to the masters, the size as the DRHP states
+   * it, and the documents that would be attached.
+   */
+  private async catalogueDraft(r: any) {
+    const d = (r.details ?? null) as PipelineDetails | null;
+    const [leadRows, regRows, symRows] = await tenantContext.runUnscoped(() => Promise.all([
+      this.prisma.leadManager.findMany({ select: { name: true } }),
+      this.prisma.registrar.findMany({ select: { name: true } }),
+      this.prisma.ipo.findMany({ select: { symbol: true } }),
+    ]));
+    const brlms = d?.brlms?.length ? d.brlms : r.leadManager ? [String(r.leadManager)] : [];
+    return {
+      symbol: suggestSymbol(r.company, new Set(symRows.map((x: any) => x.symbol))),
+      name: r.company,
+      board: r.board,
+      sizeText: pipelineSizeText(d),
+      issueSizeCr: issueSizeCrOf(d),
+      exchanges: draftExchanges(d, r.board),
+      leads: matchMaster(brlms, leadRows.map((x: any) => x.name)),
+      registrar: d?.registrar ? matchMaster([d.registrar], regRows.map((x: any) => x.name))[0] : null,
+      documents: attachPlan(r.documents, []).map((p) => ({ type: p.type, url: p.url, filedOn: p.filedOn })),
+      logoUrl: r.logoUrl ?? null,
+      fromDrhp: !!d,
+    };
+  }
+
+  /**
+   * POST /admin/ipo-pipeline/add-to-catalogue — create the IPO HIDDEN, prefilled
+   * from the DRHP, and link it. Lead managers not yet in the master are added to
+   * it, so the IPO form's lead-manager picker shows them.
+   */
+  async addToCatalogue(actorId: string, dto: { id: string; symbol: string; name?: string }) {
+    const r: any = await tenantContext.runUnscoped(() => this.db().ipoPipeline.findUnique({ where: { id: String(dto.id ?? '') }, include: { documents: true } }));
+    if (!r) throw new NotFoundException('No such pipeline record.');
+    if (r.ipoId) throw new BadRequestException('This company is already linked to a catalogue IPO.');
+    const symbol = String(dto.symbol ?? '').trim().toUpperCase();
+    if (!/^[A-Z0-9]{2,12}$/.test(symbol)) throw new BadRequestException('The symbol must be 2–12 capital letters or digits.');
+    const name = String(dto.name ?? r.company).replace(/s+/g, ' ').trim();
+    if (!name) throw new BadRequestException('Give the IPO a name.');
+    const draft = await this.catalogueDraft(r);
+    const d = (r.details ?? null) as PipelineDetails | null;
+    const created: any = await tenantContext.runUnscoped(async () => {
+      try {
+        return await this.prisma.$transaction(async (tx) => {
+          const leads: string[] = [];
+          for (const l of draft.leads) {
+            if (l.master) { leads.push(l.master); continue; }
+            await tx.leadManager.create({ data: { name: l.name } });
+            leads.push(l.name);
+          }
+          const ipo = await tx.ipo.create({
+            data: {
+              symbol,
+              name,
+              type: r.board === 'sme' ? 'sme' : 'mainboard',
+              status: 'upcoming',
+              exchanges: draft.exchanges,
+              logoUrl: r.logoUrl ?? null,
+              registrar: draft.registrar ? (draft.registrar.master ?? draft.registrar.name) : null,
+              issueSize: draft.issueSizeCr ? new Prisma.Decimal(draft.issueSizeCr).mul(1e7) : null,
+              hidden: true, // out of every public read until the operator completes and publishes it
+              extra: draftExtra(d, leads, r.id) as any,
+              documents: draft.documents.length ? { create: draft.documents.map((x) => ({ type: x.type, url: x.url })) } : undefined,
+            } as any,
+          });
+          return ipo;
+        });
+      } catch (e: any) {
+        if (e?.code === 'P2002') throw new ConflictException(`An IPO with symbol ${symbol} already exists — choose another.`);
+        throw e;
+      }
+    });
+    await tenantContext.runUnscoped(() => this.db().ipoPipeline.update({ where: { id: r.id }, data: { ipoId: created.id } }));
+    await this.prisma.auditLog.create({
+      data: { action: 'ipo-pipeline.add-to-catalogue', actorId, targetType: 'ipo', targetId: created.id, targetLabel: `${symbol} — ${name}`, detail: { pipelineId: r.id } as any },
+    }).catch(() => { /* best-effort */ });
+    return { symbol, ipoId: created.id, detail: await this.adminDetail(r.id) };
   }
 
   private async ipoDocs(ipoId: string): Promise<{ type: string; url: string }[]> {
@@ -856,4 +1019,19 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
     }).catch(() => { /* best-effort */ });
     return this.adminDetail(r.id);
   }
+}
+
+/** The optional public fields: the logo, and the DRHP's size and BRLMs — omitted when unknown. */
+function publicExtras(r: any, linkedLogo: string | null): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  const logo = r.logoUrl ?? (r.logoSource === 'removed' ? null : linkedLogo);
+  if (logo) out.logoUrl = logo;
+  const d = r.details as any;
+  if (d) {
+    const size: Record<string, unknown> = {};
+    for (const k of ['fresh', 'ofs', 'total']) if (d[k]) size[k] = d[k];
+    if (Object.keys(size).length) out.size = size;
+    if (Array.isArray(d.brlms) && d.brlms.length) out.brlms = d.brlms;
+  }
+  return out;
 }

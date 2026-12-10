@@ -11,10 +11,10 @@
  * stage of an open issue.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Linking, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Image, Linking, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import {
-  PIPELINE_GROUPS, istToday, pipelineDate, pipelineGroupOf, pipelineOpened, pipelineStatus,
+  PIPELINE_GROUPS, companyInitials, istToday, pipelineDate, pipelineGroupOf, pipelineOpened, pipelineSizeText, pipelineStatus,
   type PipelineList, type PipelineRow,
 } from '@investoyard/shared-types';
 import { API_BASE } from '../lib/api';
@@ -124,14 +124,19 @@ export default function PipelineScreen() {
             const colour = TONE[st.tone] ?? ui.slate;
             return (
               <Card key={r.id}>
-                <Text style={styles.name} numberOfLines={2}>{titleCase(r.company)}</Text>
+                <View style={styles.idRow}>
+                  <CompanyMark r={r} />
+                  <Text style={[styles.name, { flex: 1 }]} numberOfLines={2}>{titleCase(r.company)}</Text>
+                </View>
                 <View style={styles.metaRow}>
                   <Text style={[styles.board, r.board === 'sme' && styles.boardSme]}>{r.board === 'sme' ? 'SME' : 'MAINBOARD'}</Text>
                   <View style={[styles.status, { borderColor: colour }]} accessible accessibilityLabel={`${st.label}. ${st.explain}`}>
                     <Text style={[styles.statusTxt, { color: colour }]}>{st.label}</Text>
                   </View>
                 </View>
-                <Text style={styles.date}>{kd.label} · {pipelineDate(kd.on)}{r.leadManager ? `  ·  ${r.leadManager}` : ''}</Text>
+                <Text style={styles.date}>{kd.label} · {pipelineDate(kd.on)}</Text>
+                {(r.brlms?.length || r.leadManager) ? <Text style={styles.sub} numberOfLines={2}>{r.brlms?.length ? r.brlms.join(', ') : r.leadManager}</Text> : null}
+                {pipelineSizeText(r.size) ? <Text style={styles.sub}>Issue size · {pipelineSizeText(r.size)}</Text> : null}
                 {(draft || offer || r.ipoSymbol) && (
                   <View style={styles.actRow}>
                     {draft && <DocButton label={draft.kind === 'udrhp' ? 'UDRHP' : 'DRHP'} url={draft.url} />}
@@ -163,6 +168,19 @@ export default function PipelineScreen() {
   );
 }
 
+/** The company's logo (2026-12-09), or its initials — the web's rule, from shared-types. */
+function CompanyMark({ r }: { r: PipelineRow }) {
+  const [broken, setBroken] = useState(false);
+  if (r.logoUrl && !broken) {
+    return (
+      <View style={styles.logo}>
+        <Image source={{ uri: r.logoUrl }} style={styles.logoImg} resizeMode="contain" onError={() => setBroken(true)} accessibilityIgnoresInvertColors />
+      </View>
+    );
+  }
+  return <View style={[styles.logo, styles.logoIni]}><Text style={styles.logoIniTxt}>{companyInitials(r.company)}</Text></View>;
+}
+
 function DocButton({ label, url }: { label: string; url: string }) {
   return (
     <Pressable onPress={() => { tapLight(); Linking.openURL(url).catch(() => {}); }} style={styles.act} accessibilityRole="link" accessibilityLabel={`Open the ${label}`}>
@@ -181,6 +199,13 @@ const styles = StyleSheet.create({
   segTxt: { fontSize: 12.5, fontFamily: fonts.bold, fontWeight: '700', color: ui.slate, textAlign: 'center', alignSelf: 'stretch' },
   segTxtOn: { color: '#ffffff' },
   stale: { marginTop: 10, fontSize: 12, fontFamily: fonts.semibold, fontWeight: '600', color: ui.amber },
+  idRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  /* a header wordmark is wide, so the plate is a rectangle that also holds a square icon */
+  logo: { width: 56, height: 36, borderRadius: 8, borderWidth: 1, borderColor: ui.divider, backgroundColor: '#ffffff', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', padding: 3 },
+  logoImg: { width: '100%', height: '100%' },
+  logoIni: { width: 36, backgroundColor: ui.indigoTint, borderColor: ui.indigoTint },
+  logoIniTxt: { fontSize: 12.5, fontFamily: fonts.bold, fontWeight: '700', color: ui.indigo },
+  sub: { marginTop: 4, fontSize: 12.5, fontFamily: fonts.regular, color: ui.slate },
   name: { fontSize: 15, fontFamily: fonts.extrabold, fontWeight: '800', color: ui.title, letterSpacing: -0.2 },
   metaRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 7, flexWrap: 'wrap' },
   board: { ...microLabel, fontSize: 11, color: ui.slate },

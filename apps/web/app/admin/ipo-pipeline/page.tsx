@@ -8,7 +8,7 @@
  * hides a junk entry, and clears the review queue — names the fetcher was not
  * sure about. Status itself comes from SEBI / NSE and is not edited here.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useState } from 'react';
 import { useOperator } from '@/lib/operator-context';
 import { operatorCan } from '@/lib/operator';
 import { NoAccess } from '@/components/AdminUI';
@@ -20,7 +20,7 @@ import { useToast } from '@/components/ui/Toast';
 import * as api from '@/lib/tenants-admin';
 import { DOC_LABEL, PIPELINE_STATUS, pipelineDate, pipelineStatus, type PipelineStatus } from '@/lib/pipeline';
 
-const RUN_LABEL: Record<string, string> = { 'drhp-list': 'DRHP list', 'rhp-list': 'RHP list', status: 'Status report', backfill: 'History load', 'sme-list': 'NSE SME list', yearly: 'SEBI yearly files', 'yearly-file': 'SEBI yearly file' };
+const RUN_LABEL: Record<string, string> = { 'drhp-list': 'DRHP list', 'rhp-list': 'RHP list', status: 'Status report', backfill: 'History load', 'sme-list': 'NSE SME list', yearly: 'SEBI yearly files', 'yearly-file': 'SEBI yearly file', details: 'DRHP reading' };
 /** The run kinds that make up "fetch health": the latest of each must have succeeded. */
 const HEALTH_KINDS: [string, string[]][] = [['SEBI lists', ['drhp-list', 'rhp-list', 'backfill']], ['SEBI status report', ['status']], ['NSE SME list', ['sme-list']], ['SEBI yearly files', ['yearly']]];
 const when = (d?: string | null) => (d ? new Date(d).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—');
@@ -256,6 +256,10 @@ function PipelineDetail({ id, canManage, onSaved }: { id: string; canManage: boo
   return (
     <div style={{ display: 'grid', gap: 14, padding: '8px 4px', whiteSpace: 'normal' }}>
       {d.reviewReason && <div className="banner warn"><span>{d.reviewReason}</span></div>}
+      <DrhpPanel d={d} canManage={canManage} onChanged={(x) => { setD(x); onSaved(); }} />
+      {canManage && !d.ipoSymbol && d.catalogueDraft && (
+        <AddToCatalogue d={d} onAdded={(x) => { setD(x); setSymbol(x.ipoSymbol ?? ''); onSaved(); }} />
+      )}
       {canManage && d.ipoSymbol && (d.attachPlan?.length ?? 0) > 0 && (
         <AttachDocs plan={d.attachPlan} symbol={d.ipoSymbol} onAttach={async (types) => {
           setBusy(true);
@@ -314,6 +318,156 @@ function PipelineDetail({ id, canManage, onSaved }: { id: string; canManage: boo
           {d.reviewReason && <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => save({ clearReview: true }, 'Review cleared.')}>Mark reviewed</button>}
         </div>
       )}
+    </div>
+  );
+}
+
+const LOGO_SOURCE: Record<string, string> = {
+  upload: 'Uploaded',
+  auto: 'Found on the company’s website',
+  removed: 'Removed — the automatic search will not replace it',
+  notfound: 'None found on the company’s website',
+};
+
+/**
+ * What the company's newest offer document states (2026-12-09) — size, BRLMs,
+ * registrar, website, promoters — read from its cover pages by Claude, with
+ * "Re-read"; and the logo: uploaded, found on the website, or initials.
+ */
+function DrhpPanel({ d, canManage, onChanged }: { d: any; canManage: boolean; onChanged: (detail: any) => void }) {
+  const toast = useToast();
+  const [busy, setBusy] = useState<string | null>(null);
+  const x = d.details as any;
+  const logo = d.logoUrl ?? (d.logoSource === 'removed' ? null : d.linkedLogoUrl);
+  const act = async (key: string, fn: () => Promise<any>, done: string) => {
+    setBusy(key);
+    try { onChanged(await fn()); toast.push(done, 'ok'); } catch (e: any) { toast.push(e.message, 'err'); } finally { setBusy(null); }
+  };
+  const upload = async (file: File | undefined) => {
+    if (!file) return;
+    await act('upload', async () => api.setPipelineLogo(d.id, 'upload', await api.uploadImage(file)), 'Logo uploaded.');
+  };
+  const rows: [string, string | null][] = x ? [
+    ['Issue size', d.sizeText ?? null],
+    ['BRLMs', x.brlms?.length ? x.brlms.join(', ') : null],
+    ['Registrar', x.registrar ?? null],
+    ['Website', x.website ?? null],
+    ['Promoters', x.promoters?.length ? x.promoters.join(', ') : null],
+    ['Exchanges', x.exchanges?.length ? x.exchanges.join(', ') : null],
+    ['Face value', x.faceValue ? `₹${x.faceValue}` : null],
+    ['Mechanism', x.mechanism ?? null],
+  ] : [];
+  return (
+    <div className="panel" style={{ padding: 14, display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr)', gap: 16, alignItems: 'start' }}>
+      <div style={{ display: 'grid', gap: 6, justifyItems: 'center', width: 132 }}>
+        <div style={{ width: 120, height: 72, border: '1px solid var(--border)', borderRadius: 10, background: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', padding: 6 }}>
+          {logo
+            ? <img src={logo} alt={`${d.company} logo`} style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />
+            : <span className="muted" style={{ fontSize: 12 }}>No logo</span>}
+        </div>
+        <span className="muted" style={{ fontSize: 11.5, textAlign: 'center' }}>
+          {d.logoUrl ? LOGO_SOURCE[d.logoSource] ?? '' : d.logoSource !== 'removed' && d.linkedLogoUrl ? 'From the catalogue IPO' : LOGO_SOURCE[d.logoSource] ?? 'Initials are shown'}
+        </span>
+        {canManage && (
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'center' }}>
+            <label className="btn btn-secondary btn-sm" style={{ cursor: 'pointer' }}>
+              {busy === 'upload' ? 'Uploading…' : 'Upload'}
+              <input type="file" accept=".png,.jpg,.jpeg,.webp,.svg" hidden onChange={(e) => upload(e.target.files?.[0])} />
+            </label>
+            {d.logoUrl && <button className="btn btn-secondary btn-sm" disabled={!!busy} onClick={() => act('remove', () => api.setPipelineLogo(d.id, 'remove'), 'Logo removed.')}>Remove</button>}
+            {x?.website && d.logoSource !== 'upload' && (
+              <button className="btn btn-secondary btn-sm" disabled={!!busy} onClick={() => act('auto', () => api.setPipelineLogo(d.id, 'auto'), 'Logo found on the company’s website.')}>
+                {busy === 'auto' ? 'Searching…' : 'Find on website'}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+      <div style={{ minWidth: 0 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 8 }}>
+          <h4 style={{ margin: 0 }}>From the offer document</h4>
+          {x?.doc && <span className="muted" style={{ fontSize: 12.5 }}>{DOC_LABEL[x.doc.kind] ?? x.doc.kind} filed {pipelineDate(x.doc.filedOn)} · read {when(x.readAt)}</span>}
+          {canManage && (
+            <button className="btn btn-secondary btn-sm" style={{ marginLeft: 'auto' }} disabled={!!busy || !d.aiReady}
+              title={d.aiReady ? 'Download the newest DRHP / RHP and read its cover pages again' : 'Needs a Claude AI key in Provider Keys'}
+              onClick={() => act('read', () => api.readPipelineDetails(d.id), 'Offer document read.')}>
+              {busy === 'read' ? 'Reading… (up to a minute)' : x ? 'Re-read' : 'Read now'}
+            </button>
+          )}
+        </div>
+        {d.detailsError && <div className="banner warn" style={{ marginBottom: 8 }}><span>Last read failed: {d.detailsError}</span></div>}
+        {x ? (
+          <dl style={{ display: 'grid', gridTemplateColumns: '120px minmax(0, 1fr)', gap: '4px 12px', margin: 0, fontSize: 13 }}>
+            {rows.filter(([, v]) => v).map(([k, v]) => (
+              <Fragment key={k}><dt className="muted">{k}</dt><dd style={{ margin: 0, overflowWrap: 'anywhere' }}>{k === 'Website' ? <a href={v!} target="_blank" rel="noopener noreferrer">{v}</a> : v}</dd></Fragment>
+            ))}
+          </dl>
+        ) : (
+          <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+            Not read yet. Recent filings (last 12 months) of companies not in the IPO catalogue are read automatically, a few every half hour{d.aiReady ? '' : ' — once a Claude AI key is saved in Provider Keys'}.
+          </p>
+        )}
+        {x && <p className="muted" style={{ margin: '8px 0 0', fontSize: 12 }}>Read by Claude from the cover pages. A draft usually states share counts only — the rupee size comes with the price band.</p>}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * "Add to IPO catalogue" (2026-12-09): creates the IPO HIDDEN, prefilled from
+ * the offer document, and links it. It stays out of every public page until the
+ * operator completes it and publishes it from the IPO catalogue.
+ */
+function AddToCatalogue({ d, onAdded }: { d: any; onAdded: (detail: any) => void }) {
+  const toast = useToast();
+  const dr = d.catalogueDraft;
+  const [symbol, setSymbol] = useState(dr.symbol ?? '');
+  const [name, setName] = useState(dr.name ?? d.company);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { setSymbol(dr.symbol ?? ''); setName(dr.name ?? d.company); }, [dr.symbol, dr.name, d.company]);
+  const newLeads = (dr.leads as any[]).filter((l) => !l.master).map((l) => l.name);
+  const add = async () => {
+    setBusy(true);
+    try {
+      const r = await api.addPipelineToCatalogue(d.id, symbol.trim().toUpperCase(), name.trim());
+      onAdded(r.detail);
+      toast.push(`${r.symbol} added to the IPO catalogue (hidden). Complete it and publish it from the catalogue.`, 'ok');
+      window.open(`/admin/catalog/edit?id=${encodeURIComponent(r.ipoId)}`, '_blank', 'noopener');
+    } catch (e: any) { toast.push(e.message, 'err'); } finally { setBusy(false); }
+  };
+  const ok = /^[A-Z0-9]{2,12}$/.test(symbol.trim().toUpperCase()) && name.trim();
+  return (
+    <div className="panel" style={{ padding: 14, display: 'grid', gap: 10 }}>
+      <h4 style={{ margin: 0 }}>Add to IPO catalogue</h4>
+      <p className="muted" style={{ margin: 0, fontSize: 12.5 }}>
+        Creates the IPO <b>hidden</b> — nothing appears on the site until you complete it (dates, price band, lot, reservation) and publish it. The pipeline record is linked to it.
+        {!dr.fromDrhp && ' The offer document has not been read yet, so only the name and documents will be filled.'}
+      </p>
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+        <div className="field" style={{ margin: 0 }}>
+          <label>Symbol</label>
+          <input className="input mono" style={{ width: 150 }} value={symbol} maxLength={12} onChange={(e) => setSymbol(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))} />
+        </div>
+        <div className="field" style={{ margin: 0, flex: 1, minWidth: 240 }}>
+          <label>Name</label>
+          <input className="input" value={name} onChange={(e) => setName(e.target.value)} />
+        </div>
+        <button className="btn btn-primary btn-sm" disabled={busy || !ok} onClick={add}>{busy ? 'Adding…' : 'Add to catalogue (hidden)'}</button>
+      </div>
+      <dl style={{ display: 'grid', gridTemplateColumns: '120px minmax(0, 1fr)', gap: '4px 12px', margin: 0, fontSize: 13 }}>
+        <dt className="muted">Board</dt><dd style={{ margin: 0 }}>{dr.board === 'sme' ? 'SME' : 'Mainboard'} · {(dr.exchanges ?? []).join(', ')}</dd>
+        <dt className="muted">Issue size</dt><dd style={{ margin: 0 }}>{dr.sizeText ?? '—'}{dr.sizeText && !dr.issueSizeCr ? <span className="muted"> (Fresh/OFS legs filled; the ₹ total comes with the price)</span> : null}</dd>
+        <dt className="muted">Lead managers</dt>
+        <dd style={{ margin: 0 }}>
+          {(dr.leads as any[]).length ? (dr.leads as any[]).map((l, i) => (
+            <span key={i} style={{ marginRight: 10 }}>{l.master ?? l.name}{!l.master && <span className="st warn" style={{ marginLeft: 4 }}>new to master</span>}</span>
+          )) : '—'}
+        </dd>
+        <dt className="muted">Registrar</dt><dd style={{ margin: 0 }}>{dr.registrar ? (dr.registrar.master ?? dr.registrar.name) : '—'}{dr.registrar && !dr.registrar.master && <span className="st warn" style={{ marginLeft: 4 }}>not in master</span>}</dd>
+        <dt className="muted">Documents</dt><dd style={{ margin: 0 }}>{(dr.documents as any[]).length ? (dr.documents as any[]).map((x) => x.type).join(', ') : '—'}</dd>
+        <dt className="muted">Logo</dt><dd style={{ margin: 0 }}>{dr.logoUrl ? 'Yes' : '—'}</dd>
+      </dl>
+      {newLeads.length > 0 && <p className="muted" style={{ margin: 0, fontSize: 12 }}>{newLeads.join(', ')} will be added to Masters → Lead Managers, so the IPO form can show them.</p>}
     </div>
   );
 }

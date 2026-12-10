@@ -1,4 +1,4 @@
-import { pipelineDate, pipelineGroupOf, pipelineOpened, pipelineStatus, type PipelineRow } from './pipeline';
+import { companyInitials, croreText, pipelineDate, pipelineGroupOf, pipelineOpened, pipelineSizeText, pipelineStatus, shareCountText, type PipelineRow } from './pipeline';
 
 const row = (o: Partial<PipelineRow>): PipelineRow => ({
   id: 'x', company: 'Acme Limited', board: 'mainboard', status: 'drhp_filed', statusOn: null, leadManager: null, issueType: null,
@@ -44,5 +44,36 @@ describe('pipelineDate', () => {
     expect(pipelineDate('2026-12-04')).toBe('4 Dec 2026');
     expect(pipelineDate(null)).toBe('—');
     expect(pipelineDate('04-12-2026')).toBe('—');
+  });
+});
+
+describe('pipelineSizeText — the DRHP size as the document states it', () => {
+  it('share counts only (Gujarat Victory Forgings: the rupee amounts are [●])', () => {
+    expect(pipelineSizeText({ fresh: { shares: 6500000 }, ofs: { shares: 13200000 }, total: { shares: 19700000 } }))
+      .toBe('1.97 Cr shares · Fresh 65 L shares + OFS 1.32 Cr shares');
+  });
+  it('rupees win when stated', () => {
+    expect(pipelineSizeText({ fresh: { crore: 500 }, ofs: { crore: 750 } })).toBe('₹1,250 Cr · Fresh ₹500 Cr + OFS ₹750 Cr');
+    expect(pipelineSizeText({ fresh: { crore: 49.5 }, total: { crore: 49.5 } })).toBe('₹49.5 Cr · Fresh issue');
+  });
+  it('mixed legs with no total: no sum is made up', () => {
+    expect(pipelineSizeText({ fresh: { crore: 500 }, ofs: { shares: 10000000 } })).toBe('Fresh ₹500 Cr + OFS 1 Cr shares');
+  });
+  it('a single leg and nothing else', () => {
+    expect(pipelineSizeText({ ofs: { shares: 2500000 } })).toBe('OFS 25 L shares');
+    expect(pipelineSizeText({})).toBeNull();
+    expect(pipelineSizeText(null)).toBeNull();
+  });
+  it('Indian units', () => {
+    expect(shareCountText(45000)).toBe('45,000');
+    expect(croreText(12.345)).toBe('₹12.35 Cr');
+  });
+});
+
+describe('companyInitials', () => {
+  it('skips the legal words', () => {
+    expect(companyInitials('Gujarat Victory Forgings Limited')).toBe('GV');
+    expect(companyInitials('The India Cements Ltd')).toBe('C');
+    expect(companyInitials('Ph1 Industries Limited')).toBe('PI');
   });
 });

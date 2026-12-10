@@ -8252,7 +8252,14 @@ a.db-ipo:hover { color: var(--brand); text-decoration: underline; }
 .ppl-table { padding: 4px 20px 14px; }
 .ppl-row { display: grid; grid-template-columns: minmax(0, 1fr) 190px 104px 112px 150px; gap: 12px; align-items: center; padding: 12px 0; border-top: 1px solid var(--border); }
 .ppl-row.ppl-head { border-top: 0; padding: 12px 0 8px; font-size: 12px; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: .04em; }
-.ppl-co { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.ppl-co { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.ppl-co-t { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+/* 2026-12-09: the company's logo. A header wordmark is wide, so the plate keeps the image's own shape up to 84px. */
+.ppl-logo { flex: none; height: 36px; min-width: 36px; max-width: 84px; border-radius: 8px; border: 1px solid var(--border); background: #fff; display: inline-flex; align-items: center; justify-content: center; overflow: hidden; padding: 3px; }
+.ppl-logo img { height: 100%; width: auto; max-width: 78px; object-fit: contain; display: block; }
+.ppl-logo.is-ini { width: 36px; background: var(--brand-50); border-color: var(--brand-100, var(--border)); color: var(--brand-700); font-size: 12.5px; font-weight: 700; letter-spacing: .02em; }
+.ppl-size { font-size: 12.5px; color: var(--text); font-variant-numeric: tabular-nums; }
+.ppl-size em { font-style: normal; color: var(--text-muted); margin-right: 4px; }
 .ppl-name { font-weight: 600; font-size: 14.5px; color: var(--text); overflow-wrap: anywhere; }
 .ppl-name a { color: var(--brand); }
 .ppl-meta { font-size: 12.5px; color: var(--text-muted); display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }

@@ -64,6 +64,73 @@ export interface PipelineRow {
   /** the catalogue IPO's open date once linked, else the open date NSE publishes (SME) */
   ipoOpenDate?: string | null;
   documents: PipelineDoc[];
+  /** the company's logo: uploaded or found automatically, else the linked IPO's (2026-12-09) */
+  logoUrl?: string | null;
+  /** read from the DRHP's cover pages, when it has been (2026-12-09) */
+  size?: PipelineSize | null;
+  brlms?: string[];
+}
+
+/**
+ * What the DRHP's cover pages state (2026-12-09). Every figure is optional: a
+ * draft usually states SHARE COUNTS only, because the price is not fixed yet —
+ * "₹ [●] million" is not a figure, so it is left out rather than guessed.
+ */
+export interface PipelineLeg { shares?: number; crore?: number }
+export interface PipelineSize { fresh?: PipelineLeg; ofs?: PipelineLeg; total?: PipelineLeg }
+export interface PipelineDetails extends PipelineSize {
+  company?: string;
+  brlms: string[];
+  registrar?: string;
+  website?: string;
+  promoters: string[];
+  exchanges: string[];
+  faceValue?: number;
+  mechanism?: 'book built' | 'fixed price';
+  /** the document it was read from */
+  doc?: { kind: string; filedOn: string; url: string };
+  readAt?: string;
+}
+
+const trim2 = (n: number) => String(Math.round(n * 100) / 100);
+/** 19700000 → "1.97 Cr", 6500000 → "65 L", 45000 → "45,000" (Indian units, as the market writes share counts). */
+export function shareCountText(n: number): string {
+  if (n >= 1e7) return `${trim2(n / 1e7)} Cr`;
+  if (n >= 1e5) return `${trim2(n / 1e5)} L`;
+  return Math.round(n).toLocaleString('en-IN');
+}
+/** Two initials for a company with no logo: "Gujarat Victory Forgings Limited" → "GV". The same on web and mobile. */
+export function companyInitials(name: string): string {
+  const words = String(name ?? '').replace(/[^A-Za-z0-9 ]/g, ' ').split(/\s+/)
+    .filter((w) => w && !/^(limited|ltd|private|pvt|the|and|of|india)$/i.test(w));
+  return (words.slice(0, 2).map((w) => w[0]).join('') || String(name ?? '').slice(0, 2)).toUpperCase();
+}
+
+/** 1250 → "₹1,250 Cr", 49.5 → "₹49.5 Cr". */
+export function croreText(n: number): string {
+  return n >= 100 ? `₹${Math.round(n).toLocaleString('en-IN')} Cr` : `₹${trim2(n)} Cr`;
+}
+const legText = (l?: PipelineLeg) => (l?.crore ? croreText(l.crore) : l?.shares ? `${shareCountText(l.shares)} shares` : null);
+
+/**
+ * The issue size as the document states it, in one line — the same on web and
+ * mobile. Rupees when stated; otherwise share counts, labelled as shares. No
+ * figure is derived from a price the document does not give.
+ *   "₹1,250 Cr · Fresh ₹500 Cr + OFS ₹750 Cr"
+ *   "1.97 Cr shares · Fresh 65 L shares + OFS 1.32 Cr shares"
+ */
+export function pipelineSizeText(s: PipelineSize | null | undefined): string | null {
+  if (!s) return null;
+  const { fresh, ofs, total } = s;
+  let head: string | null = null;
+  if (total?.crore) head = croreText(total.crore);
+  else if (fresh && ofs && fresh.crore && ofs.crore) head = croreText(fresh.crore + ofs.crore);
+  else if (total?.shares) head = `${shareCountText(total.shares)} shares`;
+  else if (fresh && ofs && fresh.shares && ofs.shares && !fresh.crore && !ofs.crore) head = `${shareCountText(fresh.shares + ofs.shares)} shares`;
+  const f = legText(fresh), o = legText(ofs);
+  const parts = f && o ? `Fresh ${f} + OFS ${o}` : f ? (head ? 'Fresh issue' : `Fresh ${f}`) : o ? (head ? 'Offer for sale' : `OFS ${o}`) : null;
+  if (!head) return parts;
+  return parts ? `${head} · ${parts}` : head;
 }
 export interface PipelineList { asOn: string | null; counts: Record<string, number>; rows: PipelineRow[] }
 export interface PipelineSummary { asOn: string | null; counts: Record<string, number>; recentApprovals: { company: string; approvedOn: string | null; board?: string }[] }

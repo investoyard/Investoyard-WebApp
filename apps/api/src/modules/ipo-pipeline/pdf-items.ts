@@ -25,3 +25,23 @@ export async function pdfItems(buf: Buffer | Uint8Array): Promise<PdfItem[]> {
   }
   return out;
 }
+
+/**
+ * The plain text of a PDF's first `n` pages, one string per page (2026-12-09,
+ * for reading a DRHP's cover). pdfjs parses only the pages asked for, so a
+ * 430-page prospectus costs no more than its cover.
+ */
+export async function pdfFirstPages(buf: Buffer | Uint8Array, n: number): Promise<string[]> {
+  const data = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength).slice();
+  const doc = await pdfjs.getDocument({ data, disableFontFace: true, verbosity: 0 }).promise;
+  const out: string[] = [];
+  try {
+    for (let p = 1; p <= Math.min(n, doc.numPages); p++) {
+      const tc = await (await doc.getPage(p)).getTextContent();
+      out.push((tc.items as { str: string }[]).map((i) => i.str).join(' '));
+    }
+  } finally {
+    await doc.destroy?.();
+  }
+  return out;
+}

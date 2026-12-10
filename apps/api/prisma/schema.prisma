@@ -1724,6 +1724,18 @@ model IpoPipeline {
   /// the admin review queue is every record with a reason here
   reviewReason        String?
   note                String?
+  /// read from the offer document's cover pages (2026-12-09): size, BRLMs,
+  /// registrar, website, promoters — the `PipelineDetails` shape in shared-types
+  details             Json?
+  /// the document `details` came from; a newer filing makes it stale
+  detailsDocUrl       String?
+  detailsReadAt       DateTime? @db.Timestamptz(3)
+  /// last attempt, successful or not — a failure is retried after a day
+  detailsTriedAt      DateTime? @db.Timestamptz(3)
+  detailsError        String?
+  logoUrl             String?
+  /// upload | auto | removed | notfound — an upload always wins; removed/notfound stop the automatic search
+  logoSource          String?
   createdAt           DateTime @default(now()) @db.Timestamptz(3)
   updatedAt           DateTime @updatedAt @db.Timestamptz(3)
 

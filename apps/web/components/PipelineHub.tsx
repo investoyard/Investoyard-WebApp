@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, useMemo, useState } from 'react';
-import { istToday } from '@investoyard/shared-types';
+import { companyInitials, istToday, pipelineSizeText } from '@investoyard/shared-types';
 import {
   DOC_LABEL, PIPELINE_BOARDS, PIPELINE_GROUPS, fetchPipeline, pipelineDate, pipelineGroupOf, pipelineOpened, pipelineStatus,
   type PipelineList, type PipelineRow,
@@ -17,6 +17,15 @@ import {
  */
 
 const PAGE = 60;
+
+/** The company's logo, or its initials on a tinted plate. */
+function CompanyMark({ r }: { r: PipelineRow }) {
+  const [broken, setBroken] = useState(false);
+  if (r.logoUrl && !broken) {
+    return <span className="ppl-logo"><img src={r.logoUrl} alt="" loading="lazy" onError={() => setBroken(true)} /></span>;
+  }
+  return <span className="ppl-logo is-ini" aria-hidden="true">{companyInitials(r.company)}</span>;
+}
 
 /** The date that matters for a row's status, and what it is called. */
 function keyDate(r: PipelineRow): { label: string; on: string | null } {
@@ -125,13 +134,21 @@ export function PipelineHub({ baked, builtOn }: { baked: PipelineList; builtOn: 
           return (
             <div className="ppl-row" key={r.id}>
               <span className="ppl-co">
-                <span className="ppl-name">
-                  {r.ipoSymbol ? <a href={`/ipos/${r.ipoSymbol}`}>{r.company}</a> : r.company}
-                </span>
-                <span className="ppl-meta">
-                  <span className={`ppl-board ${r.board === 'sme' ? 'is-sme' : ''}`}>{r.board === 'sme' ? 'SME' : 'Mainboard'}</span>
-                  {[r.leadManager, r.issueType && r.issueType !== 'Pre-filing' ? r.issueType : null].filter(Boolean).join(' · ')}
-                  {r.preFiling && <span className="ppl-tag" title="Filed through SEBI’s confidential pre-filing route">Pre-filing</span>}
+                <CompanyMark r={r} />
+                <span className="ppl-co-t">
+                  <span className="ppl-name">
+                    {r.ipoSymbol ? <a href={`/ipos/${r.ipoSymbol}`}>{r.company}</a> : r.company}
+                  </span>
+                  <span className="ppl-meta">
+                    <span className={`ppl-board ${r.board === 'sme' ? 'is-sme' : ''}`}>{r.board === 'sme' ? 'SME' : 'Mainboard'}</span>
+                    {[r.brlms?.length ? r.brlms.join(', ') : r.leadManager, r.issueType && r.issueType !== 'Pre-filing' ? r.issueType : null].filter(Boolean).join(' · ')}
+                    {r.preFiling && <span className="ppl-tag" title="Filed through SEBI’s confidential pre-filing route">Pre-filing</span>}
+                  </span>
+                  {pipelineSizeText(r.size) && (
+                    <span className="ppl-size" title="As stated in the company’s offer document. Draft documents usually give share counts only — the price is fixed later.">
+                      <em>Issue size</em>{pipelineSizeText(r.size)}
+                    </span>
+                  )}
                 </span>
               </span>
               <span className="ppl-st">

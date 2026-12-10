@@ -27,7 +27,26 @@ export class PipelineAttachAllDto {
 }
 
 export class PipelineRunDto {
-  @IsIn(['lists', 'status', 'backfill', 'sme', 'yearly']) kind!: RunKind;
+  @IsIn(['lists', 'status', 'backfill', 'sme', 'yearly', 'details']) kind!: RunKind;
+}
+
+/** Read this company's newest offer document now (2026-12-09). */
+export class PipelineReadDto {
+  @IsString() id!: string;
+}
+
+/** Create the IPO hidden, prefilled from the DRHP, and link it (2026-12-09). */
+export class PipelineAddToCatalogueDto {
+  @IsString() id!: string;
+  @IsString() symbol!: string;
+  @IsOptional() @IsString() name?: string;
+}
+
+/** Set the company's logo: an uploaded file, remove it, or search the website again. */
+export class PipelineLogoDto {
+  @IsString() id!: string;
+  @IsIn(['upload', 'remove', 'auto']) action!: 'upload' | 'remove' | 'auto';
+  @IsOptional() @IsString() logoUrl?: string;
 }
 
 /** GET /ipo-pipeline — public: companies in SEBI's (mainboard) and NSE Emerge's (SME) draft-offer process, with the regulator's own links. */
@@ -84,6 +103,24 @@ export class IpoPipelineAdminController {
   @RequirePermissions('ipos.manage')
   attachAll(@Req() req: any, @Body() dto: PipelineAttachAllDto) {
     return this.svc.attachAll(req.user?.sub, dto.dryRun !== false);
+  }
+
+  @Post('read')
+  @RequirePermissions('ipos.manage')
+  read(@Req() req: any, @Body() dto: PipelineReadDto) {
+    return this.svc.readDetailsNow(req.user?.sub, dto.id);
+  }
+
+  @Post('logo')
+  @RequirePermissions('ipos.manage')
+  logo(@Req() req: any, @Body() dto: PipelineLogoDto) {
+    return this.svc.setLogo(req.user?.sub, dto);
+  }
+
+  @Post('add-to-catalogue')
+  @RequirePermissions('ipos.manage')
+  addToCatalogue(@Req() req: any, @Body() dto: PipelineAddToCatalogueDto) {
+    return this.svc.addToCatalogue(req.user?.sub, dto);
   }
 
   @Post('run')

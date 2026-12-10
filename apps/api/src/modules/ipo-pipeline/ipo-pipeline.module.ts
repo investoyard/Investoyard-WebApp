@@ -5,6 +5,7 @@ import { JwtAuthGuard } from '../../common/jwt-auth.guard';
 import { PermissionsGuard } from '../../common/permissions.guard';
 import { IpoPipelineAdminController, IpoPipelineController } from './ipo-pipeline.controller';
 import { IpoPipelineService } from './ipo-pipeline.service';
+import { PipelineDetailsService } from './pipeline-details.service';
 
 /**
  * The IPO pipeline (2026-12-07): SEBI's DRHP/RHP filings and draft-offer
@@ -15,6 +16,6 @@ import { IpoPipelineService } from './ipo-pipeline.service';
 @Module({
   imports: [JwtModule.register({})],
   controllers: [IpoPipelineController, IpoPipelineAdminController],
-  providers: [IpoPipelineService, PrismaService, JwtAuthGuard, PermissionsGuard],
+  providers: [IpoPipelineService, PipelineDetailsService, PrismaService, JwtAuthGuard, PermissionsGuard],
 })
 export class IpoPipelineModule {}
