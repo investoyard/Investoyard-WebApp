@@ -26,7 +26,8 @@ export type OperatorAlertKind =
   | 'feed-stopped'
   | 'no-reservation'
   | 'pipeline-fetch'
-  | 'pipeline-approval';
+  | 'pipeline-approval'
+  | 'pipeline-drhp';
 
 export type OperatorAlertLevel = 'critical' | 'warning' | 'notice';
 
@@ -75,6 +76,12 @@ export const OPERATOR_ALERT_TYPES: readonly OperatorAlertType[] = [
     kind: 'pipeline-approval',
     label: 'New SEBI / NSE approvals',
     what: 'A company in the IPO pipeline was approved by SEBI or NSE. A notice, not a fault.',
+    level: 'notice',
+  },
+  {
+    kind: 'pipeline-drhp',
+    label: 'New DRHPs filed',
+    what: 'A company filed a draft offer document (DRHP) with SEBI or NSE. The email carries the issue size, BRLMs, registrar and other details read from its cover pages. A notice, not a fault.',
     level: 'notice',
   },
 ];

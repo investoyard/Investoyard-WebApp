@@ -1737,6 +1737,9 @@ model IpoPipeline {
   /// last attempt, successful or not — a failure is retried after a day
   detailsTriedAt      DateTime? @db.Timestamptz(3)
   detailsError        String?
+  /// the draft (its filing page) the "New DRHPs filed" email went out for, so each draft is emailed once (2026-12-11)
+  drhpEmailedUrl      String?
+  drhpEmailedAt       DateTime? @db.Timestamptz(3)
   logoUrl             String?
   /// upload | auto | removed | notfound — an upload always wins; removed/notfound stop the automatic search
   logoSource          String?

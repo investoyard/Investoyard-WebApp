@@ -11,6 +11,7 @@ import { pdfItems } from './pdf-items';
 import { applyNseSme, groupNseSme, nseRangeDate, type NseOfferDocRow } from './nse-sme';
 import { attachPlan } from './attach-plan';
 import { approvalEmail } from './approval-email';
+import { drhpEmail, type DrhpItem } from './drhp-email';
 import { istToday, pipelineSizeText, type PipelineDetails } from '@investoyard/shared-types';
 import { Prisma } from '@prisma/client';
 import { draftExchanges, draftExtra, issueSizeCrOf, matchMaster, suggestSymbol } from './catalogue-draft';
@@ -59,6 +60,14 @@ const ALERT_KEY = 'pipeline:sebi';
 export type RunKind = 'lists' | 'status' | 'backfill' | 'sme' | 'yearly' | 'details';
 /** DRHP cover pages read per run (2026-12-09) — every 30 minutes, so a backlog of ~230 clears in under a day. */
 const DRHP_READS_PER_RUN = 12;
+/**
+ * The "New DRHPs filed" email covers drafts filed on or after this day — the
+ * day it went live (2026-12-11, operator) — so the ~200 older drafts read in
+ * the catch-up are never emailed.
+ */
+const DRHP_EMAIL_FROM = '2026-12-10';
+/** A draft whose cover pages are still unread this long after we first saw it is emailed without the details. */
+const DRHP_EMAIL_WAIT_MS = 24 * 3600_000;
 
 class SebiBlocked extends Error {
   constructor() { super('SEBI’s firewall answered "Unauthorized Request Blocked" — the run stopped and will try again later.'); }
@@ -90,7 +99,10 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
   private busy = false;
   private lastRequestAt = 0;
 
-  constructor(private prisma: PrismaService, private alerts: AlertsService, private details: PipelineDetailsService) {}
+  constructor(private prisma: PrismaService, private alerts: AlertsService, private details: PipelineDetailsService) {
+    // "Send test" on this alert emails a real sample: the latest draft we have read.
+    this.alerts.registerSample('pipeline-drhp', () => this.drhpSample());
+  }
 
   private db(): any { return this.prisma as any; }
 
@@ -130,6 +142,7 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
     const yearly = await this.lastRun(['yearly']);
     if (!yearly || Date.now() - new Date(yearly.startedAt).getTime() > YEARLY_EVERY_MS) await this.run('yearly');
     await this.run('details');
+    await this.announceDrhps().catch((e) => this.log.warn(`drhp email: ${e.message}`));
   }
 
   /** One run, never two at once. Used by the timer and by the admin's "Run now". */
@@ -698,6 +711,88 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
 
   private async lastOk(kind: string) {
     return tenantContext.runUnscoped(() => this.db().ipoPipelineRun.findFirst({ where: { kind, ok: true }, orderBy: { startedAt: 'desc' } }));
+  }
+
+  /**
+   * Drafts (DRHP / updated DRHP) filed since DRHP_EMAIL_FROM that have not been
+   * emailed yet, with the company record and the draft itself. A company counts
+   * once, by its newest draft.
+   */
+  private async drhpsToEmail(): Promise<{ rec: any; doc: any }[]> {
+    const rows: any[] = await this.prisma.$queryRaw`
+      SELECT p.id, d.id AS "docId" FROM "IpoPipeline" p
+      JOIN LATERAL (
+        SELECT d.* FROM "IpoPipelineDocument" d
+        WHERE d."pipelineId" = p.id AND d.kind IN ('drhp','udrhp')
+        ORDER BY d."filedOn" DESC LIMIT 1
+      ) d ON true
+      WHERE p.hidden = false AND p.status NOT IN ('withdrawn','returned')
+        AND d."filedOn" >= ${DRHP_EMAIL_FROM}
+        AND p."drhpEmailedUrl" IS DISTINCT FROM d."pageUrl"
+      LIMIT 50`;
+    if (!rows.length) return [];
+    const [recs, docs]: any[] = await tenantContext.runUnscoped(() => Promise.all([
+      this.db().ipoPipeline.findMany({ where: { id: { in: rows.map((r) => r.id) } } }),
+      this.db().ipoPipelineDocument.findMany({ where: { id: { in: rows.map((r) => r.docId) } } }),
+    ]));
+    return rows.map((r) => ({ rec: recs.find((x: any) => x.id === r.id), doc: docs.find((x: any) => x.id === r.docId) })).filter((x) => x.rec && x.doc);
+  }
+
+  private async drhpItems(list: { rec: any; doc: any }[]): Promise<DrhpItem[]> {
+    const symbols = await this.ipoSymbols(list.map((x) => x.rec.ipoId).filter(Boolean));
+    return list.map(({ rec, doc }) => {
+      const d = rec.details as any;
+      // details read from this draft or a newer document (e.g. its RHP) describe it
+      const fresh = d && rec.detailsReadAt && String(d.doc?.filedOn ?? '') >= String(doc.filedOn);
+      return {
+        company: rec.company, board: rec.board, filedOn: doc.filedOn, kind: doc.kind,
+        docUrl: doc.pdfUrl || doc.pageUrl,
+        ipoSymbol: rec.ipoId ? symbols.get(rec.ipoId) ?? null : null,
+        logoUrl: rec.logoSource === 'removed' ? null : rec.logoUrl ?? null,
+        details: fresh ? d : null,
+        readError: fresh ? null : rec.detailsError ?? null,
+      };
+    });
+  }
+
+  /**
+   * The "New DRHPs filed" email (operator, 2026-12-11): after each details run,
+   * one email for every new draft whose cover pages have been read — or that has
+   * waited 24 hours unread, or belongs to a company already in the catalogue
+   * (the reader skips those). Each draft is emailed once. When this alert's
+   * email is switched off the drafts are marked as handled anyway, so turning it
+   * on later does not send a backlog.
+   */
+  private async announceDrhps() {
+    const pending = await this.drhpsToEmail();
+    if (!pending.length) return;
+    const now = Date.now();
+    const ready = pending.filter(({ rec, doc }) => {
+      const read = rec.details && rec.detailsReadAt && String((rec.details as any).doc?.filedOn ?? '') >= String(doc.filedOn);
+      return read || rec.ipoId || now - new Date(doc.createdAt).getTime() >= DRHP_EMAIL_WAIT_MS;
+    });
+    if (!ready.length) return;
+    let handled = !(await this.alerts.emailOn('pipeline-drhp'));
+    if (!handled) {
+      const mail = drhpEmail(await this.drhpItems(ready));
+      handled = !mail || await this.alerts.notify('pipeline-drhp', mail.subject, mail.text, mail.html);
+    }
+    if (!handled) return; // the email did not go: try again on the next pass
+    for (const { rec, doc } of ready) {
+      await tenantContext.runUnscoped(() => this.db().ipoPipeline.update({ where: { id: rec.id }, data: { drhpEmailedUrl: doc.pageUrl, drhpEmailedAt: new Date() } }));
+    }
+  }
+
+  /** The "Send test" sample: the most recently read draft, as the real email would show it. Marks nothing. */
+  private async drhpSample() {
+    const rec: any = await tenantContext.runUnscoped(() => this.db().ipoPipeline.findFirst({
+      where: { hidden: false, detailsReadAt: { not: null }, documents: { some: { kind: { in: ['drhp', 'udrhp'] } } } },
+      orderBy: { detailsReadAt: 'desc' },
+      include: { documents: { where: { kind: { in: ['drhp', 'udrhp'] } }, orderBy: { filedOn: 'desc' }, take: 1 } },
+    }));
+    if (!rec?.documents?.[0]) return null;
+    const items = await this.drhpItems([{ rec, doc: rec.documents[0] }]);
+    return drhpEmail(items.map((i) => ({ ...i, details: i.details ?? (rec.details as any) ?? null })));
   }
 
   private async ipoSymbols(ids: string[]): Promise<Map<string, string>> {

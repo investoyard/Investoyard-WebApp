@@ -988,6 +988,15 @@ cd apps/mobile && npx tsc --noEmit                 # mobile typecheck
 - **Public page and mobile**: logo or initials beside each company, BRLMs in place of SEBI's lead manager when read, and an "Issue size" line.
 - **Three backslash losses in one session** — node patch scripts written through a heredoc ate `\d`, `\s`, `\.` in regexes (`logo-find.ts`, `PipelineHub.tsx`). Every one was caught by a test or a grep; the fix each time was the Write/Edit tool.
 
+### The "New DRHPs filed" email (2026-12-11)
+- **A seventh alert type, `pipeline-drhp`**, with its own row (on/off, Send to) in Provider Keys → Operator alerts. A notice: it opens no alert row (excluded from `AlertKind` in the API and the web client).
+- **One email per pass, one card per company** (`drhp-email.ts`, 8 tests): board, DRHP or Updated DRHP, filed with SEBI or NSE Emerge, filed date, catalogue status, logo when found, then what the cover pages stated (issue size, BRLMs, registrar, website, promoters, exchanges, face value, mechanism; an unstated fact is left out) and a "View DRHP" button, plus the read-by-Claude note.
+- **When:** `announceDrhps()` runs after the details run on every 30-minute tick. A draft goes out once its cover pages are read (details from that draft or a newer document), at once if the company is already in the catalogue (the reader skips those), or after 24 hours unread, saying the cover pages could not be read. Each draft is emailed once: `IpoPipeline.drhpEmailedUrl` / `drhpEmailedAt` record the draft's filing page.
+- **Only drafts filed on or after `DRHP_EMAIL_FROM` (2026-12-10)**, so the ~200 drafts read in the catch-up are never emailed. With the email switched off, drafts are still marked as handled, so switching it on later sends no backlog. A failed send is retried on the next pass.
+- **Operator decisions**: DRHP and updated DRHP only (no RHP email); unreadable drafts emailed after 24 hours; logo shown.
+- **"Send test" on this row emails a real sample** (the most recently read draft), through `AlertsService.registerSample`, rather than the generic test text.
+- Verified on the 4 drafts filed in December with the cutoff moved back and the email stubbed: one email, four cards, Razorpay as an updated DRHP, all marked, a second pass sends nothing, the switched-off path marks without sending; marks reset after.
+
 ### Not done yet
 - **BSE SME**: BSE's API refuses this server (403).
 - A "Ready to add" flag for a company that has filed its RHP and is not in the catalogue (offered in the plan, not built).
@@ -2919,7 +2928,7 @@ The family is already tracked here; these are new shapes, and **three of five re
 
 ### Operator alert emails, per alert (2026-12-09)
 - **Operator ask**: choose which alert goes to which email, and switch any one alert's email off. Before this, one list on Provider Keys → "Operator alerts — email" received all six.
-- **SIX ALERT EMAILS, listed once in `packages/shared-types/src/operatorAlerts.ts`** (`OPERATOR_ALERT_TYPES`, 15 tests): `login-rejected` · `login-failing` · `feed-stopped` · `no-reservation` · `pipeline-fetch` · `pipeline-approval` (the IPO pipeline's approval notice, which opens no alert row). The API sends by that module's rule and the admin card edits it, so the two cannot disagree about an alert's name or who gets it.
+- **SEVEN ALERT EMAILS, listed once in `packages/shared-types/src/operatorAlerts.ts`** (`OPERATOR_ALERT_TYPES`): `login-rejected` · `login-failing` · `feed-stopped` · `no-reservation` · `pipeline-fetch` · `pipeline-approval` · `pipeline-drhp` (the last two are IPO pipeline notices that open no alert row; `pipeline-drhp` added 2026-12-11). The API sends by that module's rule and the admin card edits it, so the two cannot disagree about an alert's name or who gets it.
 - **The rule (`alertRecipients`), operator decisions 2026-12-09:**
   - **Switching an alert off stops its EMAIL only.** The alert is still raised and still shows on the dashboard and in the bell; the dashboard row says "email off for this alert".
   - **A row's own "Send to" list REPLACES the default list**; a blank row uses the default list; an empty default box falls back to `bhavik.patel@mysafal.com`.

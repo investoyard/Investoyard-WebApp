@@ -1993,7 +1993,7 @@ export const tryPartnerEndpoint = (req: { tenantId?: string; endpoint: string; q
 /* ── Operator alerts (2026-11-23) ─────────────────────────────────────────── */
 export interface OperatorAlert {
   id: string; key: string;
-  kind: Exclude<OperatorAlertKind, 'pipeline-approval'>;
+  kind: Exclude<OperatorAlertKind, 'pipeline-approval' | 'pipeline-drhp'>;
   severity: 'critical' | 'warning';
   title: string; detail: string;
   openedAt: string; lastSeenAt: string; resolvedAt: string | null;

@@ -11,7 +11,7 @@ describe('operator alert types', () => {
     expect(new Set(OPERATOR_ALERT_KINDS).size).toBe(OPERATOR_ALERT_KINDS.length);
     expect(new Set(OPERATOR_ALERT_TYPES.map((t) => t.label)).size).toBe(OPERATOR_ALERT_TYPES.length);
     expect(OPERATOR_ALERT_KINDS).toEqual([
-      'login-rejected', 'login-failing', 'feed-stopped', 'no-reservation', 'pipeline-fetch', 'pipeline-approval',
+      'login-rejected', 'login-failing', 'feed-stopped', 'no-reservation', 'pipeline-fetch', 'pipeline-approval', 'pipeline-drhp',
     ]);
   });
 

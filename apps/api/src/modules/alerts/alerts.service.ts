@@ -29,8 +29,8 @@ import { alertEmail, type AlertEmailInput } from './alert-email';
  * and in the bell — only the email stops.
  */
 export type AlertSeverity = 'critical' | 'warning';
-/** Alerts that open a row. 'pipeline-approval' is a notice only (see `notify`). */
-export type AlertKind = Exclude<OperatorAlertKind, 'pipeline-approval'>;
+/** Alerts that open a row. 'pipeline-approval' and 'pipeline-drhp' are notices only (see `notify`). */
+export type AlertKind = Exclude<OperatorAlertKind, 'pipeline-approval' | 'pipeline-drhp'>;
 export interface AlertInput { key: string; kind: AlertKind; severity: AlertSeverity; title: string; detail: string }
 
 /**
@@ -61,6 +61,21 @@ export class AlertsService {
   }
 
   /** Who gets this kind of alert email. Empty = its email is switched off. */
+  /**
+   * A real sample for "Send test", for a notice whose email is built elsewhere
+   * (2026-12-11: the IPO pipeline registers one for 'pipeline-drhp', so the test
+   * shows the actual design with a real company rather than generic text).
+   */
+  private samples = new Map<OperatorAlertKind, () => Promise<{ subject: string; text: string; html: string } | null>>();
+  registerSample(kind: OperatorAlertKind, fn: () => Promise<{ subject: string; text: string; html: string } | null>) {
+    this.samples.set(kind, fn);
+  }
+
+  /** Whether this alert's EMAIL is switched on (it has someone to go to). */
+  async emailOn(kind: OperatorAlertKind): Promise<boolean> {
+    return (await this.recipients(kind)).length > 0;
+  }
+
   async recipients(kind: OperatorAlertKind): Promise<string[]> {
     return alertRecipients(await this.routing(), kind, DEFAULT_RECIPIENTS);
   }
@@ -170,6 +185,8 @@ export class AlertsService {
     const t = operatorAlertType(kind);
     const to = await this.recipients(kind);
     if (!to.length) return { to, sent: false, off: true };
+    const sample = await (this.samples.get(kind)?.() ?? Promise.resolve(null)).catch(() => null);
+    if (sample) return { to, sent: await this.send(to, `[Test] ${sample.subject}`, sample.text, sample.html), off: false };
     const sent = await this.mail(to, `[Test] ${t.label}`, {
       tone: 'test', kind, title: t.label,
       detail: `This is a test of this alert email. Nothing is wrong.\nIt is sent when: ${t.what}\nReal alerts of this type will come to: ${to.join(', ')}.`,
