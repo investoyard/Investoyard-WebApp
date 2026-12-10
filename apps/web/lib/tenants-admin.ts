@@ -2066,6 +2066,8 @@ export interface SeriesAllocationRow {
   toEmails: string; ccEmails: string | null; replyTo: string | null;
   emailStatus: 'sent' | 'failed' | 'dev' | null; emailError: string | null; sentAt: string | null; sendCount: number;
   note: string | null; createdByName: string | null; createdAt: string;
+  /** the lines given in one email share this */
+  batchId: string; subject: string | null;
 }
 export interface SeriesStockRow {
   id: string; member: string; kind: string; from: number; to: number; width: number; note: string | null;
@@ -2080,9 +2082,17 @@ export interface SeriesIpoDetail {
   allocations: SeriesAllocationRow[];
   conflicts: { ours: string; given: string; range: { from: number; to: number } }[];
 }
+export interface SeriesAllocateLine { member: string; kind: string; count: number }
 export interface SeriesAllocateBody {
-  ipoId: string; brokerId: string; member: string; kind: string; count: number;
-  to?: string; cc?: string; replyTo?: string; note?: string; send?: boolean;
+  ipoId: string; brokerId: string; lines: SeriesAllocateLine[];
+  to?: string; cc?: string; replyTo?: string; note?: string; subject?: string; send?: boolean;
+}
+export interface SeriesPreview {
+  ok: boolean;
+  lines: (SeriesAllocateLine & { largest: number; hasStock: boolean; block: { from: number; to: number; width: number; fromText: string; toText: string } | null })[];
+  standardSubject: string;
+  broker: { name: string; emails: string; defaultCc: string | null };
+  email?: { subject: string; html: string };
 }
 export interface SeriesUsageRow {
   id: string; brokerName: string | null; member: string; kind: string; status: string;
@@ -2099,14 +2109,11 @@ export const fetchSeriesIpos = (q = '') => authed<SeriesIpoOption[]>(`${API}/adm
 export const fetchSeriesIpo = (id: string) => authed<SeriesIpoDetail>(`${API}/admin/series/ipo?id=${encodeURIComponent(id)}`, { method: 'GET' });
 export const addSeriesStock = (b: { ipoId: string; member: string; kind: string; from: string; to: string; note?: string }) => postJ<any>('/admin/series/stock', b);
 export const deleteSeriesStock = (id: string) => postJ<{ ok: boolean }>('/admin/series/stock/delete', { id });
-export const previewSeriesAllocation = (b: SeriesAllocateBody) => postJ<{
-  block: { from: number; to: number; width: number; fromText: string; toText: string } | null;
-  largest: number;
-  broker: { name: string; emails: string; defaultCc: string | null };
-  email?: { subject: string; html: string };
-}>('/admin/series/preview', b);
-export const allocateSeries = (b: SeriesAllocateBody) => postJ<SeriesAllocationRow>('/admin/series/allocate', b);
-export const resendSeriesAllocation = (b: { id: string; to?: string; cc?: string; replyTo?: string }) => postJ<SeriesAllocationRow>('/admin/series/resend', b);
+export const previewSeriesAllocation = (b: SeriesAllocateBody) => postJ<SeriesPreview>('/admin/series/preview', b);
+/** Gives every line and sends ONE email; returns the rows created (one per line). */
+export const allocateSeries = (b: SeriesAllocateBody) => postJ<SeriesAllocationRow[]>('/admin/series/allocate', b);
+/** Sends the whole email again (all its lines not cancelled); returns those rows. */
+export const resendSeriesAllocation = (b: { id: string; to?: string; cc?: string; replyTo?: string }) => postJ<SeriesAllocationRow[]>('/admin/series/resend', b);
 export const cancelSeriesAllocation = (b: { id: string; reason?: string; returnToPool?: boolean }) => postJ<SeriesAllocationRow>('/admin/series/cancel', b);
 export const fetchSeriesAllocations = (f: { ipoId?: string; brokerId?: string }) =>
   authed<SeriesAllocationRow[]>(`${API}/admin/series/allocations?ipoId=${encodeURIComponent(f.ipoId ?? '')}&brokerId=${encodeURIComponent(f.brokerId ?? '')}`, { method: 'GET' });

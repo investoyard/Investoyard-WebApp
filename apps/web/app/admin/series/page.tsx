@@ -145,7 +145,7 @@ function AllocateView({ d, brokers, push, reload }: { d: SeriesIpoDetail; broker
         </div>
         <AllocTable rows={d.allocations} showIpo={false} onResend={setResend} onCancel={setCancel} />
       </div>
-      {resend && <ResendModal a={resend} onClose={() => setResend(null)} push={push} onDone={() => { setResend(null); reload(); }} />}
+      {resend && <ResendModal a={resend} all={d.allocations} onClose={() => setResend(null)} push={push} onDone={() => { setResend(null); reload(); }} />}
       {cancel && <CancelModal a={cancel} onClose={() => setCancel(null)} push={push} onDone={() => { setCancel(null); reload(); }} />}
     </>
   );
@@ -236,28 +236,55 @@ function StockCard({ d, push, reload }: { d: SeriesIpoDetail; push: Push; reload
   );
 }
 
+/** One line on the Give card: which series (member + form type) and how many. */
+interface GiveLine { key: number; series: string; count: string }
+const seriesKey = (s: { member: string; kind: string }) => `${s.member}\u0000${s.kind}`;
+
 function GiveCard({ d, brokers, push, reload }: { d: SeriesIpoDetail; brokers: SeriesBroker[]; push: Push; reload: () => void }) {
   const active = brokers.filter((b) => b.active);
   const [brokerId, setBrokerId] = useState('');
-  const [seriesKey, setSeriesKey] = useState(d.series[0] ? `${d.series[0].member}\u0000${d.series[0].kind}` : '');
-  const [count, setCount] = useState('');
+  const [lines, setLines] = useState<GiveLine[]>(() => [{ key: 1, series: d.series[0] ? seriesKey(d.series[0]) : '', count: '' }]);
   const [to, setTo] = useState('');
   const [cc, setCc] = useState('');
   const [replyTo, setReplyTo] = useState('');
   const [note, setNote] = useState('');
+  const [subject, setSubject] = useState('');
   const [send, setSend] = useState(true);
-  const [preview, setPreview] = useState<Awaited<ReturnType<typeof api.previewSeriesAllocation>> | null>(null);
+  const [preview, setPreview] = useState<api.SeriesPreview | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => { setReplyTo(readReply()); }, []);
   const broker = active.find((b) => b.id === brokerId) ?? null;
   useEffect(() => { setTo(broker?.emails ?? ''); setCc(broker?.defaultCc ?? ''); setPreview(null); }, [broker?.id]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { setPreview(null); }, [seriesKey, count, note]);
-  const series = d.series.find((s) => `${s.member}\u0000${s.kind}` === seriesKey) ?? null;
-  const cnt = /^\d+$/.test(count) ? Number(count) : 0;
-  const body = (): api.SeriesAllocateBody | null => (broker && series && cnt
-    ? { ipoId: d.ipo.id, brokerId: broker.id, member: series.member, kind: series.kind, count: cnt, to, cc, replyTo, note, send }
-    : null);
+  const linesSig = lines.map((l) => `${l.series}|${l.count}`).join(',');
+  useEffect(() => { setPreview(null); }, [linesSig, note, subject]);
+
+  const byKey = new Map(d.series.map((s) => [seriesKey(s), s]));
+  const kindOf = (key: string) => byKey.get(key)?.kind ?? '';
+  // Each form type may appear on one line only: a type already used elsewhere is not offered.
+  const usedKinds = (except: number) => new Set(lines.filter((l) => l.key !== except).map((l) => kindOf(l.series)).filter(Boolean));
+  const freeSeries = (except: number) => d.series.filter((s) => !usedKinds(except).has(s.kind));
+  const canAdd = freeSeries(-1).length > 0 && lines.length < SERIES_KINDS.length;
+  const addLine = () => {
+    const next = freeSeries(-1)[0];
+    if (!next) return;
+    setLines((ls) => [...ls, { key: Math.max(0, ...ls.map((l) => l.key)) + 1, series: seriesKey(next), count: '' }]);
+  };
+  const setLine = (key: number, part: Partial<GiveLine>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...part } : l)));
+  const removeLine = (key: number) => setLines((ls) => (ls.length > 1 ? ls.filter((l) => l.key !== key) : ls));
+
+  const body = (): api.SeriesAllocateBody | null => {
+    if (!broker) return null;
+    const out: api.SeriesAllocateLine[] = [];
+    for (const l of lines) {
+      const s = byKey.get(l.series);
+      const c = /^\d+$/.test(l.count) ? Number(l.count) : 0;
+      if (!s || !c) return null;
+      out.push({ member: s.member, kind: s.kind, count: c });
+    }
+    return { ipoId: d.ipo.id, brokerId: broker.id, lines: out, to, cc, replyTo, note, subject: subject.trim() || undefined, send };
+  };
+  const total = lines.reduce((n, l) => n + (/^\d+$/.test(l.count) ? Number(l.count) : 0), 0);
 
   const doPreview = async () => {
     const b = body(); if (!b) return;
@@ -268,11 +295,15 @@ function GiveCard({ d, brokers, push, reload }: { d: SeriesIpoDetail; brokers: S
     const b = body(); if (!b) return;
     setBusy(true);
     try {
-      const a = await api.allocateSeries(b);
+      const rows = await api.allocateSeries(b);
       saveReply(replyTo.trim());
-      const nums = range(a.from, a.to, a.width);
-      push(!send ? `Given ${nums} to ${a.brokerName}. Not emailed.` : a.emailStatus === 'sent' ? `Given ${nums} to ${a.brokerName}. Email sent.` : `Given ${nums} to ${a.brokerName}, but the email did not go: ${a.emailError ?? 'unknown'}. Use Resend.`, a.emailStatus === 'sent' || !send ? 'ok' : 'err');
-      setCount(''); setNote(''); setPreview(null);
+      const what = rows.map((a) => `${kindLabel(a.kind)} ${range(a.from, a.to, a.width)}`).join('; ');
+      const st = rows[0]?.emailStatus;
+      push(!send ? `Given to ${rows[0]?.brokerName}: ${what}. Not emailed.`
+        : st === 'sent' ? `Given to ${rows[0]?.brokerName}: ${what}. Email sent.`
+        : `Given to ${rows[0]?.brokerName}: ${what}. The email did not go: ${rows[0]?.emailError ?? 'unknown'}. Use Resend.`, st === 'sent' || !send ? 'ok' : 'err');
+      setLines([{ key: 1, series: d.series[0] ? seriesKey(d.series[0]) : '', count: '' }]);
+      setNote(''); setSubject(''); setPreview(null);
       reload();
     } catch (e: any) { push(e.message, 'err'); } finally { setBusy(false); }
   };
@@ -286,60 +317,89 @@ function GiveCard({ d, brokers, push, reload }: { d: SeriesIpoDetail; brokers: S
       <div style={{ padding: '14px 20px' }}>
         {!active.length && <div className="banner info" style={{ marginBottom: 12 }}>No active broker yet. Add one on the Brokers tab.</div>}
         <div className="filter-row">
-          <div className="field" style={{ minWidth: 220, flex: 1 }}>
+          <div className="field" style={{ minWidth: 260, flex: 1, maxWidth: 520 }}>
             <label>Broker</label>
             <SearchSelect options={active.map((b) => ({ value: b.id, label: b.name, sub: b.emails }))} value={brokerId} onChange={setBrokerId} placeholder="Pick a broker" />
           </div>
-          <div className="field" style={{ minWidth: 260, flex: 1 }}>
-            <label>Series</label>
-            <select className="input" value={seriesKey} onChange={(e) => setSeriesKey(e.target.value)}>
-              {d.series.map((s) => (
-                <option key={`${s.member}\u0000${s.kind}`} value={`${s.member}\u0000${s.kind}`}>
-                  {kindLabel(s.kind)} · {s.member} — {n(s.free)} free
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="field" style={{ width: 140 }}>
-            <label>How many</label>
-            <input className="input mono" inputMode="numeric" value={count} onChange={(e) => setCount(e.target.value.replace(/\D/g, ''))} />
-          </div>
-          <button className="btn btn-secondary" disabled={busy || !body()} onClick={doPreview}>Preview</button>
         </div>
-        {series && <div className="muted" style={{ fontSize: 12.5, marginTop: -6, marginBottom: 12 }}>
-          {series.free ? <>Next free number {series.next !== null ? <span className="mono">{formatSeriesNo(series.next, series.width)}</span> : '—'} · largest continuous run {n(series.largest)}</> : 'No free numbers left in this series.'}
-        </div>}
+
+        <div style={{ overflowX: 'auto', marginBottom: 6 }}>
+          <table className="table ser-tbl">
+            <thead><tr><th>Series (form type)</th><th style={{ width: 150 }}>How many</th><th>Next free · largest run</th><th style={{ width: 60 }} /></tr></thead>
+            <tbody>
+              {lines.map((l) => {
+                const s = byKey.get(l.series);
+                const opts = freeSeries(l.key);
+                return (
+                  <tr key={l.key}>
+                    <td>
+                      <select className="input" value={l.series} onChange={(e) => setLine(l.key, { series: e.target.value })}>
+                        {opts.map((o) => <option key={seriesKey(o)} value={seriesKey(o)}>{kindLabel(o.kind)} · {o.member} — {n(o.free)} free</option>)}
+                      </select>
+                    </td>
+                    <td><input className="input mono" inputMode="numeric" value={l.count} onChange={(e) => setLine(l.key, { count: e.target.value.replace(/\D/g, '') })} /></td>
+                    <td className="muted" style={{ fontSize: 12.5 }}>
+                      {s ? (s.free ? <><span className="mono">{s.next !== null ? formatSeriesNo(s.next, s.width) : '—'}</span> · {n(s.largest)}</> : 'No free numbers left') : '—'}
+                    </td>
+                    <td>{lines.length > 1 && <button className="btn btn-ghost btn-sm" onClick={() => removeLine(l.key)} aria-label="Remove line">Remove</button>}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 14, flexWrap: 'wrap' }}>
+          <button className="btn btn-secondary btn-sm" disabled={!canAdd} onClick={addLine} title={canAdd ? 'Add another form type to this email' : 'Every form type with a block is already on a line'}>Add line</button>
+          <span className="muted" style={{ fontSize: 12.5 }}>One line per form type; all lines go in one email.{total ? ` Total ${n(total)} numbers.` : ''}</span>
+        </div>
 
         {broker && (
           <div className="form-grid" style={{ marginBottom: 12 }}>
             <div className="field"><label>To</label><input className="input" value={to} onChange={(e) => setTo(e.target.value)} /></div>
             <div className="field"><label>CC (optional)</label><input className="input" value={cc} placeholder="comma-separated" onChange={(e) => setCc(e.target.value)} /></div>
             <div className="field"><label>Reply-To (optional)</label><input className="input" value={replyTo} placeholder="where the broker’s reply goes" onChange={(e) => setReplyTo(e.target.value)} /></div>
+            <div className="field full"><label>Subject (optional)</label><input className="input" value={subject} placeholder={preview?.standardSubject ?? 'Leave blank for the standard subject'} onChange={(e) => setSubject(e.target.value)} /></div>
             <div className="field full"><label>Note in the email (optional)</label><input className="input" value={note} onChange={(e) => setNote(e.target.value)} /></div>
           </div>
         )}
 
-        {preview && (preview.block ? (
+        <div style={{ marginBottom: 12 }}>
+          <button className="btn btn-secondary" disabled={busy || !body()} onClick={doPreview}>Preview</button>
+          {!body() && <span className="muted" style={{ fontSize: 12.5, marginLeft: 10 }}>Pick a broker and enter how many on every line.</span>}
+        </div>
+
+        {preview && (preview.ok ? (
           <div className="card" style={{ padding: 14, marginBottom: 12, background: 'var(--bg-2)' }}>
-            <div style={{ marginBottom: 8 }}>
-              {preview.broker.name} gets <b className="mono">{preview.block.fromText} – {preview.block.toText}</b> ({n(cnt)} numbers).
-            </div>
-            {preview.email && <iframe title="Email preview" srcDoc={preview.email.html} sandbox="" style={{ width: '100%', height: 460, border: '1px solid var(--border)', borderRadius: 8, background: '#fff' }} />}
+            <div style={{ marginBottom: 8 }}>{preview.broker.name} gets:</div>
+            <ul style={{ margin: '0 0 10px 18px' }}>
+              {preview.lines.map((l) => <li key={l.kind}>{kindLabel(l.kind)}: <b className="mono">{l.block!.fromText} – {l.block!.toText}</b> ({n(l.count)} numbers)</li>)}
+            </ul>
+            {preview.email && <>
+              <div style={{ fontSize: 13.5, marginBottom: 8 }}><span className="muted">Subject:</span> <b>{preview.email.subject}</b></div>
+              <iframe title="Email preview" srcDoc={preview.email.html} sandbox="" style={{ width: '100%', height: 480, border: '1px solid var(--border)', borderRadius: 8, background: '#fff' }} />
+            </>}
           </div>
         ) : (
           <div className="banner warn" style={{ marginBottom: 12 }}>
-            {preview.largest ? `There is no continuous run of ${n(cnt)} free numbers. The largest free run is ${n(preview.largest)}.` : 'No free numbers are left in this series.'}
+            <div>
+              Not every line fits, so nothing would be given:
+              <ul style={{ margin: '6px 0 0 18px' }}>
+                {preview.lines.filter((l) => !l.block).map((l) => (
+                  <li key={l.kind}>{kindLabel(l.kind)}: {!l.hasStock ? 'no block is entered for this series' : l.largest ? `no continuous run of ${n(l.count)} free numbers (the largest is ${n(l.largest)})` : 'no free numbers left'}</li>
+                ))}
+              </ul>
+            </div>
           </div>
         ))}
 
         <div style={{ display: 'flex', gap: 14, alignItems: 'center', flexWrap: 'wrap' }}>
-          <button className="btn btn-primary" disabled={busy || !body() || !preview?.block} onClick={doAllocate}>
+          <button className="btn btn-primary" disabled={busy || !body() || !preview?.ok} onClick={doAllocate}>
             {send ? 'Give numbers and send email' : 'Give numbers (no email)'}
           </button>
           <label style={{ display: 'inline-flex', gap: 6, alignItems: 'center', fontSize: 13 }}>
             <input type="checkbox" checked={send} onChange={(e) => setSend(e.target.checked)} /> Send the email now
           </label>
-          {!preview?.block && body() && <span className="muted" style={{ fontSize: 12.5 }}>Preview first to see the exact numbers.</span>}
+          {!preview?.ok && body() && <span className="muted" style={{ fontSize: 12.5 }}>Preview first to see the exact numbers.</span>}
         </div>
       </div>
     </div>
@@ -348,6 +408,9 @@ function GiveCard({ d, brokers, push, reload }: { d: SeriesIpoDetail; brokers: S
 
 function AllocTable({ rows, showIpo, onResend, onCancel }: { rows: SeriesAllocationRow[]; showIpo: boolean; onResend: (a: SeriesAllocationRow) => void; onCancel: (a: SeriesAllocationRow) => void }) {
   if (!rows.length) return <div className="muted" style={{ padding: '14px 20px' }}>Nothing given yet.</div>;
+  // Lines given in one email share a batch; say so, because Resend sends them all together.
+  const inBatch = new Map<string, number>();
+  for (const r of rows) inBatch.set(r.batchId, (inBatch.get(r.batchId) ?? 0) + 1);
   return (
     <div style={{ overflowX: 'auto' }}>
       <table className="table ser-tbl">
@@ -358,7 +421,7 @@ function AllocTable({ rows, showIpo, onResend, onCancel }: { rows: SeriesAllocat
               <td style={{ whiteSpace: 'nowrap' }}>{when(a.createdAt)}</td>
               {showIpo && <td>{a.ipoSymbol}</td>}
               <td>{a.brokerName}<div className="muted" style={{ fontSize: 12 }}>{a.toEmails}{a.ccEmails ? ` · cc ${a.ccEmails}` : ''}</div></td>
-              <td>{kindLabel(a.kind)}<div className="muted" style={{ fontSize: 12 }}>{a.member}</div></td>
+              <td>{kindLabel(a.kind)}<div className="muted" style={{ fontSize: 12 }}>{a.member}{(inBatch.get(a.batchId) ?? 1) > 1 ? ` · one email with ${inBatch.get(a.batchId)} lines` : ''}</div></td>
               <td className="mono" style={{ whiteSpace: 'nowrap' }}>{range(a.from, a.to, a.width)}</td>
               <td className="num">{n(a.count)}</td>
               <td><EmailChip a={a} />{a.status === 'cancelled' && a.cancelReason && <div className="muted" style={{ fontSize: 12 }}>{a.cancelReason}</div>}</td>
@@ -377,7 +440,8 @@ function AllocTable({ rows, showIpo, onResend, onCancel }: { rows: SeriesAllocat
   );
 }
 
-function ResendModal({ a, onClose, push, onDone }: { a: SeriesAllocationRow; onClose: () => void; push: Push; onDone: () => void }) {
+function ResendModal({ a, all, onClose, push, onDone }: { a: SeriesAllocationRow; all: SeriesAllocationRow[]; onClose: () => void; push: Push; onDone: () => void }) {
+  const lines = all.filter((r) => r.batchId === a.batchId && r.status !== 'cancelled');
   const [to, setTo] = useState(a.toEmails);
   const [cc, setCc] = useState(a.ccEmails ?? '');
   const [replyTo, setReplyTo] = useState(a.replyTo ?? '');
@@ -385,13 +449,17 @@ function ResendModal({ a, onClose, push, onDone }: { a: SeriesAllocationRow; onC
   const go = async () => {
     setBusy(true);
     try {
-      const r = await api.resendSeriesAllocation({ id: a.id, to, cc, replyTo });
-      push(r.emailStatus === 'sent' ? 'Email sent.' : `The email did not go: ${r.emailError ?? 'unknown'}`, r.emailStatus === 'sent' ? 'ok' : 'err');
+      const rs = await api.resendSeriesAllocation({ id: a.id, to, cc, replyTo });
+      const r = rs.find((x) => x.status !== 'cancelled') ?? rs[0];
+      push(r?.emailStatus === 'sent' ? 'Email sent.' : `The email did not go: ${r?.emailError ?? 'unknown'}`, r?.emailStatus === 'sent' ? 'ok' : 'err');
       onDone();
     } catch (e: any) { push(e.message, 'err'); } finally { setBusy(false); }
   };
   return (
-    <Modal title={`${a.emailStatus === 'sent' ? 'Resend' : 'Send'} email — ${a.brokerName}`} sub={`${kindLabel(a.kind)} ${range(a.from, a.to, a.width)} (${n(a.count)} numbers)`} onClose={onClose}>
+    <Modal title={`${a.emailStatus === 'sent' ? 'Resend' : 'Send'} email — ${a.brokerName}`} sub="Sends the whole email again, with every line in it that is not cancelled." onClose={onClose}>
+      <ul style={{ margin: '0 0 12px 18px', fontSize: 13.5 }}>
+        {(lines.length ? lines : [a]).map((r) => <li key={r.id}>{kindLabel(r.kind)}: <span className="mono">{range(r.from, r.to, r.width)}</span> ({n(r.count)} numbers)</li>)}
+      </ul>
       <div className="form-grid one">
         <div className="field"><label>To</label><input className="input" value={to} onChange={(e) => setTo(e.target.value)} /></div>
         <div className="field"><label>CC</label><input className="input" value={cc} onChange={(e) => setCc(e.target.value)} /></div>
@@ -471,7 +539,7 @@ function RecordsView({ brokers, ipos, push }: { brokers: SeriesBroker[]; ipos: S
         </div>
         {!rows ? <Loader /> : <AllocTable rows={rows} showIpo onResend={setResend} onCancel={setCancel} />}
       </div>
-      {resend && <ResendModal a={resend} onClose={() => setResend(null)} push={push} onDone={() => { setResend(null); load(); }} />}
+      {resend && <ResendModal a={resend} all={rows ?? []} onClose={() => setResend(null)} push={push} onDone={() => { setResend(null); load(); }} />}
       {cancel && <CancelModal a={cancel} onClose={() => setCancel(null)} push={push} onDone={() => { setCancel(null); load(); }} />}
     </>
   );

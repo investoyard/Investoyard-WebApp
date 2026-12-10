@@ -1866,6 +1866,11 @@ model SeriesAllocation {
   toNo            BigInt
   width           Int          @default(0)
   count           Int
+  /// the lines given in ONE email share this (2026-12-10: several form types per
+  /// email). Null on a row given before batches existed — it is its own batch.
+  batchId         String?
+  /// the subject the email went out with (Sir may edit it); null = the standard subject
+  subject         String?
   /// active | cancelled
   status          String       @default("active")
   returnedToPool  Boolean      @default(false)
@@ -1887,4 +1892,5 @@ model SeriesAllocation {
 
   @@index([ipoId])
   @@index([brokerId])
+  @@index([batchId])
 }

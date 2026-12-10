@@ -28,6 +28,8 @@ export interface SeriesEmailInput {
   ipo: SeriesEmailIpo;
   blocks: SeriesEmailBlock[];
   note?: string | null;
+  /** Sir's own subject; blank = the standard one */
+  subject?: string | null;
 }
 
 const kindLabel = (k: string) => (isSeriesKind(k) ? SERIES_KIND_LABEL[k] : k);
@@ -46,18 +48,21 @@ export function ipoFacts(ipo: SeriesEmailIpo): [string, string][] {
   return out;
 }
 
+/** "Application numbers for Fibe Limited (FIBE) — 1,000 numbers" */
+export const standardSubject = (ipo: { name: string; symbol: string }, total: number) =>
+  `Application numbers for ${ipo.name} (${ipo.symbol}) — ${total.toLocaleString('en-IN')} numbers`;
+
 export function seriesEmail(i: SeriesEmailInput): { subject: string; text: string; html: string } {
   const total = i.blocks.reduce((n, b) => n + b.count, 0);
-  const subject = `Application numbers for ${i.ipo.name} (${i.ipo.symbol}) — ${total.toLocaleString('en-IN')} numbers`;
+  const subject = i.subject?.trim() || standardSubject(i.ipo, total);
   const hello = `Dear ${(i.contactPerson || i.brokerName).trim()},`;
   const intro = `Please find below the application numbers allotted to ${i.brokerName} for this IPO.`;
   const facts = ipoFacts(i.ipo);
-  const members = [...new Set(i.blocks.map((b) => b.member))];
 
   const text = [
     hello, '', intro, '',
     ...facts.map(([k, v]) => `${k}: ${v}`),
-    `Syndicate member: ${members.join(', ')}`, '',
+    '',
     'Application numbers:',
     ...i.blocks.map((b) => `${kindLabel(b.kind)}: ${formatSeriesNo(b.from, b.width)} to ${formatSeriesNo(b.to, b.width)} (${b.count.toLocaleString('en-IN')} numbers)`),
     ...(i.note?.trim() ? ['', i.note.trim()] : []),
@@ -65,7 +70,7 @@ export function seriesEmail(i: SeriesEmailInput): { subject: string; text: strin
 
   const cell = `${FONT}font-size:14px;color:${C.ink};padding:9px 12px;border-bottom:1px solid ${C.line};`;
   const head = `${FONT}font-size:12px;font-weight:bold;color:${C.muted};text-transform:uppercase;letter-spacing:.5px;padding:8px 12px;background:${C.soft};border-bottom:1px solid ${C.line};text-align:left;`;
-  const factRows = [...facts, ['Syndicate member', members.join(', ')] as [string, string]]
+  const factRows = facts
     .map(([k, v]) => `<tr><td style="${FONT}font-size:13px;color:${C.muted};padding:4px 16px 4px 0;white-space:nowrap;vertical-align:top;">${esc(k)}</td>`
       + `<td style="${FONT}font-size:14px;color:${C.ink};padding:4px 0;font-weight:bold;">${esc(v)}</td></tr>`).join('');
   const blockRows = i.blocks.map((b) => `<tr>`

@@ -1019,6 +1019,13 @@ cd apps/mobile && npx tsc --noEmit                 # mobile typecheck
 
 **Verified**: 17 + 4 tests; a 20-check end-to-end run on the real database with a throwaway broker on JPL (email stubbed, all rows deleted after): our 2.3 lakh own numbers excluded from a 7 lakh block, a 2 lakh request jumped past our ranges to 48343001–48543000, cancel-and-keep not reused, cancel-and-return reused, CSV, usage equal to a direct count (5,277).
 
+**Several form types in one email (2026-12-10, same day, operator)**
+- An allocation is a list of LINES, **one per form type** (each type once; strictly per type even if an IPO had the same type from two members). All lines are planned and written under the one lock, and **if any line does not fit, nothing is given** — never half an allocation with no email.
+- Each line is its own `SeriesAllocation` row (so Usage stays per block) and the lines of one email share **`batchId`**; a row from before batches has a null `batchId` and is its own batch (`batchWhere`). **Resend sends the whole email again** (every line not cancelled, address changes applied to all); **Cancel is per line**.
+- **The email no longer names the syndicate member** (the record still keeps it). **The subject is shown in the preview and editable**; blank = the standard subject (`standardSubject`), stored on the rows (`subject`) so a resend uses the same one.
+
+**Testing it now that it holds real data**: Sir started using it the same afternoon (broker RAJUBHAI MODI, three PRISMOYO blocks). A probe must touch ONLY its own IPO and a broker named "ZZ PROBE BROKER", and report the real counts before and after. **Do not delete audit-log rows afterwards** — the classifier refuses it as undermining oversight, rightly; a probe's audit rows stay as the record that it ran (one `series.resend` row from 14:02 on 2026-12-10 is such a leftover).
+
 **Not done**: no broker portal (email only); the broker is not emailed about a cancellation.
 
 ## Open items

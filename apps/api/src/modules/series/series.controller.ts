@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
-import { IsBoolean, IsIn, IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsIn, IsInt, IsOptional, IsString, Max, MaxLength, Min, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
 import { SERIES_KINDS } from '@investoyard/shared-types';
 import { JwtAuthGuard } from '../../common/jwt-auth.guard';
@@ -42,12 +42,21 @@ export class SeriesIdDto {
   @IsString() id!: string;
 }
 
-export class SeriesAllocateDto {
-  @IsString() ipoId!: string;
-  @IsString() brokerId!: string;
+/** One line of an allocation: a series (member + form type) and how many numbers. */
+export class SeriesAllocateLineDto {
   @IsString() @MaxLength(300) member!: string;
   @IsIn(SERIES_KINDS as unknown as string[]) kind!: string;
   @Type(() => Number) @IsInt() @Min(1) @Max(SERIES_MAX_COUNT) count!: number;
+}
+
+export class SeriesAllocateDto {
+  @IsString() ipoId!: string;
+  @IsString() brokerId!: string;
+  /** one line per form type (each type once); all go in ONE email */
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(SERIES_KINDS.length) @ValidateNested({ each: true }) @Type(() => SeriesAllocateLineDto)
+  lines!: SeriesAllocateLineDto[];
+  /** blank = the standard subject */
+  @IsOptional() @IsString() @MaxLength(250) subject?: string;
   @IsOptional() @IsString() @MaxLength(1000) to?: string;
   @IsOptional() @IsString() @MaxLength(1000) cc?: string;
   @IsOptional() @IsString() @MaxLength(300) replyTo?: string;

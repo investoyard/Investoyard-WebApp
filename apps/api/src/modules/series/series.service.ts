@@ -1,13 +1,14 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 import {
-  SERIES_KIND_LABEL, badEmails, blockHolds, formatSeriesNo, freeInStock, isSeriesKind, largestBlock, mergeRanges,
+  SERIES_KINDS, SERIES_KIND_LABEL, badEmails, blockHolds, formatSeriesNo, freeInStock, isSeriesKind, largestBlock, mergeRanges,
   ourSeriesRanges, overlaps, parseSeriesNo, pickBlock, seriesConflicts, seriesWidth, splitEmails, stockSummary,
   type GivenRow, type NumRange,
 } from '@investoyard/shared-types';
 import { PrismaService } from '../../prisma/prisma.service';
 import { EmailService } from '../../common/email.service';
 import { tenantContext } from '../../common/tenant-context';
-import { seriesEmail, type SeriesEmailIpo } from './series-email';
+import { seriesEmail, standardSubject, type SeriesEmailIpo } from './series-email';
 
 /** Most numbers one allocation may hand out — a guard against a typo like 5000000. */
 export const SERIES_MAX_COUNT = 1_000_000;
@@ -19,9 +20,10 @@ const emailList = (v: unknown) => splitEmails(v).join(', ');
 
 export interface BrokerInput { name: string; contactPerson?: string; mobile?: string; emails: string; defaultCc?: string; active?: boolean; notes?: string }
 export interface StockInput { ipoId: string; member: string; kind: string; from: string; to: string; note?: string }
+export interface AllocateLine { member: string; kind: string; count: number }
 export interface AllocateInput {
-  ipoId: string; brokerId: string; member: string; kind: string; count: number;
-  to?: string; cc?: string; replyTo?: string; note?: string; send?: boolean;
+  ipoId: string; brokerId: string; lines: AllocateLine[];
+  to?: string; cc?: string; replyTo?: string; note?: string; subject?: string; send?: boolean;
 }
 
 /**
@@ -167,6 +169,7 @@ export class SeriesService {
       status: a.status, returnedToPool: a.returnedToPool, cancelledAt: a.cancelledAt, cancelReason: a.cancelReason, cancelledByName: a.cancelledByName,
       toEmails: a.toEmails, ccEmails: a.ccEmails, replyTo: a.replyTo,
       emailStatus: a.emailStatus, emailError: a.emailError, sentAt: a.sentAt, sendCount: a.sendCount,
+      batchId: a.batchId ?? a.id, subject: a.subject ?? null,
       note: a.note, createdByName: a.createdByName, createdAt: a.createdAt,
     };
   }
@@ -269,9 +272,44 @@ export class SeriesService {
     return s?.width ?? 0;
   }
 
+  /** Every line checked before anything is read: at least one, each a known type, each type once, a sane count. */
+  private checkLines(lines: AllocateLine[]) {
+    if (!lines?.length) throw new BadRequestException('Add at least one line: a form type and how many.');
+    const seen = new Set<string>();
+    for (const l of lines) {
+      if (!isSeriesKind(l.kind)) throw new BadRequestException('Pick the form type on every line.');
+      if (seen.has(l.kind)) throw new BadRequestException(`${SERIES_KIND_LABEL[l.kind]} is on two lines. Each form type may be given once per email.`);
+      seen.add(l.kind);
+      if (!clean(l.member)) throw new BadRequestException(`Pick the series for ${SERIES_KIND_LABEL[l.kind]}.`);
+      this.checkCount(l.count);
+    }
+  }
+
+  /**
+   * The block each line would get, in order. A block planned for one line is
+   * counted as taken for the next, so even two lines on one series could never
+   * be handed the same numbers.
+   */
+  private planLines(stock: any[], ours: NumRange[], allocs: any[], lines: AllocateLine[]) {
+    const taken = [...allocs];
+    return lines.map((l) => {
+      const has = stock.some((s) => s.member === l.member && s.kind === l.kind);
+      const free = has ? this.freeFor(stock, ours, taken, l.member, l.kind) : [];
+      const block = pickBlock(free, l.count);
+      const width = block ? this.widthFor(stock, l.member, l.kind, block) : 0;
+      if (block) taken.push({ id: `plan-${l.kind}`, fromNo: block.from, toNo: block.to, status: 'active', returnedToPool: false });
+      return { line: l, has, block, width, largest: largestBlock(free) };
+    });
+  }
+
+  /** Lines in the order the screen and the email list form types. */
+  private ordered<T extends { kind: string }>(rows: T[]): T[] {
+    return [...rows].sort((a, b) => SERIES_KINDS.indexOf(a.kind as any) - SERIES_KINDS.indexOf(b.kind as any));
+  }
+
   /** What an allocation would give and the email it would send — writes nothing. */
   async preview(a: AllocateInput) {
-    this.checkCount(a.count);
+    this.checkLines(a.lines);
     const ipo = await this.ipoRow(a.ipoId);
     const broker: any = await this.run(() => this.db().seriesBroker.findUnique({ where: { id: a.brokerId } }));
     if (!broker) throw new NotFoundException('No such broker.');
@@ -279,29 +317,36 @@ export class SeriesService {
       this.db().ipoSeriesStock.findMany({ where: { ipoId: a.ipoId } }),
       this.db().seriesAllocation.findMany({ where: { ipoId: a.ipoId } }),
     ]));
-    const free = this.freeFor(stock as any[], ourSeriesRanges(ipo.extra).map((o) => o.range), allocs as any[], a.member, a.kind);
-    const block = pickBlock(free, a.count);
-    const largest = largestBlock(free);
-    if (!block) return { block: null, largest, broker: { name: broker.name, emails: broker.emails, defaultCc: broker.defaultCc } };
-    const width = this.widthFor(stock as any[], a.member, a.kind, block);
-    const mail = seriesEmail({ brokerName: broker.name, contactPerson: broker.contactPerson, ipo: this.emailIpo(ipo), note: a.note, blocks: [{ kind: a.kind, member: a.member, from: block.from, to: block.to, width, count: a.count }] });
+    const plan = this.planLines(stock as any[], ourSeriesRanges(ipo.extra).map((o) => o.range), allocs as any[], this.ordered(a.lines));
+    const ok = plan.every((p) => p.block);
+    const total = plan.reduce((n, p) => n + p.line.count, 0);
+    const lines = plan.map((p) => ({
+      member: p.line.member, kind: p.line.kind, count: p.line.count, largest: p.largest, hasStock: p.has,
+      block: p.block ? { ...p.block, width: p.width, fromText: formatSeriesNo(p.block.from, p.width), toText: formatSeriesNo(p.block.to, p.width) } : null,
+    }));
+    const mail = ok
+      ? seriesEmail({
+        brokerName: broker.name, contactPerson: broker.contactPerson, ipo: this.emailIpo(ipo), note: a.note, subject: a.subject,
+        blocks: plan.map((p) => ({ kind: p.line.kind, member: p.line.member, from: p.block!.from, to: p.block!.to, width: p.width, count: p.line.count })),
+      })
+      : null;
     return {
-      block: { ...block, width, fromText: formatSeriesNo(block.from, width), toText: formatSeriesNo(block.to, width) },
-      largest,
+      ok, lines,
+      standardSubject: standardSubject(ipo, total),
       broker: { name: broker.name, emails: broker.emails, defaultCc: broker.defaultCc },
-      email: { subject: mail.subject, html: mail.html },
+      email: mail ? { subject: mail.subject, html: mail.html } : undefined,
     };
   }
 
   /**
-   * Give a broker the next free block and email it. The block is chosen and
-   * written under a per-IPO lock, so two allocations at the same moment can
-   * never get overlapping numbers. The email is sent after the write: if it
-   * fails, the block stays with the broker and can be resent.
+   * Give a broker one block per line and email them together. All blocks are
+   * chosen and written under one per-IPO lock, so two allocations at the same
+   * moment can never get overlapping numbers — and if any line does not fit,
+   * nothing is given. The email is sent after the write: if it fails, the
+   * blocks stay with the broker and the email can be resent.
    */
   async allocate(actorId: string | undefined, a: AllocateInput) {
-    this.checkCount(a.count);
-    if (!isSeriesKind(a.kind)) throw new BadRequestException('Pick the form type.');
+    this.checkLines(a.lines);
     const ipo = await this.ipoRow(a.ipoId);
     const broker: any = await this.run(() => this.db().seriesBroker.findUnique({ where: { id: a.brokerId } }));
     if (!broker) throw new NotFoundException('No such broker.');
@@ -312,40 +357,45 @@ export class SeriesService {
     this.checkAddresses(to, cc, replyTo);
     const byName = await this.actorName(actorId);
     const ours = ourSeriesRanges(ipo.extra).map((o) => o.range);
+    const batchId = randomUUID();
+    const lines = this.ordered(a.lines);
 
-    const row: any = await this.run(() => this.prisma.$transaction(async (tx: any) => {
+    const rows: any[] = await this.run(() => this.prisma.$transaction(async (tx: any) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'broker-series:' + a.ipoId}::text))`;
       const [stock, allocs] = await Promise.all([
         tx.ipoSeriesStock.findMany({ where: { ipoId: a.ipoId } }),
         tx.seriesAllocation.findMany({ where: { ipoId: a.ipoId } }),
       ]);
-      if (!(stock as any[]).some((s) => s.member === a.member && s.kind === a.kind)) {
-        throw new BadRequestException(`No ${SERIES_KIND_LABEL[a.kind as keyof typeof SERIES_KIND_LABEL]} block from ${a.member} is entered for ${ipo.symbol}.`);
+      const plan = this.planLines(stock, ours, allocs, lines);
+      for (const p of plan) {
+        const label = SERIES_KIND_LABEL[p.line.kind as keyof typeof SERIES_KIND_LABEL];
+        if (!p.has) throw new BadRequestException(`No ${label} block from ${p.line.member} is entered for ${ipo.symbol}. Nothing was given.`);
+        if (!p.block) {
+          throw new ConflictException(p.largest
+            ? `${label}: there is no continuous run of ${p.line.count.toLocaleString('en-IN')} free numbers (the largest is ${p.largest.toLocaleString('en-IN')}). Nothing was given.`
+            : `${label}: no free numbers are left in this series. Nothing was given.`);
+        }
       }
-      const free = this.freeFor(stock, ours, allocs, a.member, a.kind);
-      const block = pickBlock(free, a.count);
-      if (!block) {
-        const largest = largestBlock(free);
-        throw new ConflictException(largest
-          ? `There is no continuous run of ${a.count.toLocaleString('en-IN')} free numbers. The largest free run is ${largest.toLocaleString('en-IN')}.`
-          : 'No free numbers are left in this series.');
+      const out: any[] = [];
+      for (const p of plan) {
+        out.push(await tx.seriesAllocation.create({
+          data: {
+            ipoId: a.ipoId, brokerId: a.brokerId, member: p.line.member, kind: p.line.kind,
+            fromNo: BigInt(p.block!.from), toNo: BigInt(p.block!.to), width: p.width, count: p.line.count,
+            batchId, subject: clean(a.subject) || null,
+            toEmails: to, ccEmails: cc || null, replyTo: replyTo || null, note: clean(a.note) || null,
+            createdById: actorId ?? null, createdByName: byName,
+          },
+        }));
       }
-      const width = this.widthFor(stock, a.member, a.kind, block);
-      return tx.seriesAllocation.create({
-        data: {
-          ipoId: a.ipoId, brokerId: a.brokerId, member: a.member, kind: a.kind,
-          fromNo: BigInt(block.from), toNo: BigInt(block.to), width, count: a.count,
-          toEmails: to, ccEmails: cc || null, replyTo: replyTo || null, note: clean(a.note) || null,
-          createdById: actorId ?? null, createdByName: byName,
-        },
-      });
+      return out;
     }, { timeout: 20_000 }));
 
-    await this.audit(actorId, 'series.allocate', row.id, `${ipo.symbol} → ${broker.name}`, {
-      member: a.member, kind: a.kind, from: num(row.fromNo), to: num(row.toNo), count: a.count,
+    await this.audit(actorId, 'series.allocate', batchId, `${ipo.symbol} → ${broker.name}`, {
+      lines: rows.map((r) => ({ member: r.member, kind: r.kind, from: num(r.fromNo), to: num(r.toNo), count: r.count })),
     });
-    if (a.send !== false) await this.sendEmail(row.id);
-    return this.getAllocation(row.id);
+    if (a.send !== false) await this.sendBatch(batchId);
+    return this.batchRows(batchId);
   }
 
   async getAllocation(id: string) {
@@ -356,42 +406,58 @@ export class SeriesService {
     return this.allocOut(a);
   }
 
-  /** Send (or resend) the allocation's email, recording the outcome on the row. */
-  private async sendEmail(id: string) {
-    const a: any = await this.run(() => this.db().seriesAllocation.findUnique({ where: { id }, include: { broker: true } }));
-    const ipo = await this.ipoRow(a.ipoId);
+  /** The rows that went in one email. A row from before batches existed is its own batch. */
+  private batchWhere(key: string) {
+    return { OR: [{ batchId: key }, { id: key, batchId: null }] };
+  }
+
+  async batchRows(key: string) {
+    const rows: any[] = await this.run(() => this.db().seriesAllocation.findMany({
+      where: this.batchWhere(key), include: { broker: { select: { name: true } }, ipo: { select: { symbol: true, name: true } } },
+    }));
+    return this.ordered(rows).map((r) => this.allocOut(r));
+  }
+
+  /** Send (or resend) one email with every line of the batch still active; record the outcome on those rows. */
+  private async sendBatch(key: string) {
+    const all: any[] = await this.run(() => this.db().seriesAllocation.findMany({ where: this.batchWhere(key), include: { broker: true } }));
+    const rows = this.ordered(all.filter((r) => r.status !== 'cancelled'));
+    if (!rows.length) throw new BadRequestException('Every line of this email was cancelled; there is nothing to send.');
+    const first = rows[0];
+    const ipo = await this.ipoRow(first.ipoId);
     const mail = seriesEmail({
-      brokerName: a.broker.name, contactPerson: a.broker.contactPerson, ipo: this.emailIpo(ipo), note: a.note,
-      blocks: [{ kind: a.kind, member: a.member, from: num(a.fromNo), to: num(a.toNo), width: a.width, count: a.count }],
+      brokerName: first.broker.name, contactPerson: first.broker.contactPerson, ipo: this.emailIpo(ipo), note: first.note, subject: first.subject,
+      blocks: rows.map((r) => ({ kind: r.kind, member: r.member, from: num(r.fromNo), to: num(r.toNo), width: r.width, count: r.count })),
     });
     const res = await this.email.send(
-      { to: a.toEmails, cc: a.ccEmails || undefined, replyTo: a.replyTo || undefined, subject: mail.subject, text: mail.text, html: mail.html },
+      { to: first.toEmails, cc: first.ccEmails || undefined, replyTo: first.replyTo || undefined, subject: mail.subject, text: mail.text, html: mail.html },
       { templateKey: 'series.allocation' },
     );
     const status = res.sent ? 'sent' : res.dev ? 'dev' : 'failed';
-    await this.run(() => this.db().seriesAllocation.update({
-      where: { id },
+    await this.run(() => this.db().seriesAllocation.updateMany({
+      where: { id: { in: rows.map((r) => r.id) } },
       data: {
         emailStatus: status, emailError: res.sent ? null : (res.error ?? (res.dev ? 'Email is not set up (Provider Keys → Email).' : 'Not sent.')),
-        sentAt: res.sent ? new Date() : a.sentAt, sendCount: { increment: res.sent ? 1 : 0 },
+        ...(res.sent ? { sentAt: new Date(), sendCount: { increment: 1 } } : {}),
       },
     }));
     return status;
   }
 
+  /** Send the whole email again (every line not cancelled), optionally to changed addresses. */
   async resend(actorId: string | undefined, id: string, o: { to?: string; cc?: string; replyTo?: string }) {
     const a: any = await this.run(() => this.db().seriesAllocation.findUnique({ where: { id } }));
     if (!a) throw new NotFoundException('No such allocation.');
-    if (a.status === 'cancelled') throw new BadRequestException('This allocation was cancelled; it cannot be resent.');
+    const key = a.batchId ?? a.id;
     const data: Record<string, unknown> = {};
     if (o.to !== undefined) data.toEmails = emailList(o.to);
     if (o.cc !== undefined) data.ccEmails = emailList(o.cc) || null;
     if (o.replyTo !== undefined) data.replyTo = emailList(o.replyTo) || null;
     this.checkAddresses(String(data.toEmails ?? a.toEmails), String(data.ccEmails ?? a.ccEmails ?? ''), String(data.replyTo ?? a.replyTo ?? ''));
-    if (Object.keys(data).length) await this.run(() => this.db().seriesAllocation.update({ where: { id }, data }));
-    const status = await this.sendEmail(id);
-    await this.audit(actorId, 'series.resend', id, id, { status });
-    return this.getAllocation(id);
+    if (Object.keys(data).length) await this.run(() => this.db().seriesAllocation.updateMany({ where: this.batchWhere(key), data }));
+    const status = await this.sendBatch(key);
+    await this.audit(actorId, 'series.resend', key, key, { status });
+    return this.batchRows(key);
   }
 
   async cancel(actorId: string | undefined, id: string, o: { reason?: string; returnToPool?: boolean }) {
