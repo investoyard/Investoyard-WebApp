@@ -63,6 +63,7 @@ export function SimpleMaster({ kind, title, sub, extraLabel, renderExtra, extraC
     anchors: 'masters.anchors.manage',
     sectors: 'masters.sectors.manage',
     industries: 'masters.industries.manage',
+    printers: 'series.manage',
   };
   const mkPerm = KIND_PERM[kind] ?? 'ipos.view';
 

@@ -66,6 +66,8 @@ const KINDS = {
   anchors: 'anchorMaster',
   sectors: 'sectorMaster',
   industries: 'industryMaster',
+  /** printers named on blocks of application numbers (Series, 2026-12-11) */
+  printers: 'seriesPrinter',
 } as const;
 type Kind = keyof typeof KINDS;
 
@@ -87,6 +89,8 @@ const KIND_PERM: Record<string, string> = {
   anchors: 'masters.anchors.manage',
   sectors: 'masters.sectors.manage',
   industries: 'masters.industries.manage',
+  // Series is our own team only, and only Series uses printers
+  printers: 'series.manage',
 };
 const ALL_MASTER_PERMS = Object.values(KIND_PERM).filter((v, i, a) => a.indexOf(v) === i);
 
@@ -182,6 +186,7 @@ export class MastersController {
   @RequireAnyPermission(
     'masters.registrars.manage', 'masters.lead-managers.manage', 'masters.ipo-category.manage',
     'masters.relationships.manage', 'masters.upi-handles.manage', 'masters.anchors.manage', 'masters.sectors.manage', 'masters.industries.manage',
+    'series.manage',
   )
   async create(@Req() req: any, @Param('kind') kind: string, @Body() dto: MasterDto) {
     await this.assertKindPerm(req.user.sub, kind);
@@ -272,6 +277,7 @@ export class MastersController {
   @RequireAnyPermission(
     'masters.registrars.manage', 'masters.lead-managers.manage', 'masters.ipo-category.manage',
     'masters.relationships.manage', 'masters.upi-handles.manage', 'masters.anchors.manage', 'masters.sectors.manage', 'masters.industries.manage',
+    'series.manage',
   )
   async bulkCommit(@Req() req: any, @Param('kind') kind: string, @Body() body: { rows?: { data: Record<string, any> }[] }) {
     await this.assertKindPerm(req.user.sub, kind);
@@ -302,6 +308,7 @@ export class MastersController {
   @RequireAnyPermission(
     'masters.registrars.manage', 'masters.lead-managers.manage', 'masters.ipo-category.manage',
     'masters.relationships.manage', 'masters.upi-handles.manage', 'masters.anchors.manage', 'masters.sectors.manage', 'masters.industries.manage',
+    'series.manage',
   )
   async update(@Req() req: any, @Param('kind') kind: string, @Param('id') id: string, @Body() dto: MasterPatchDto) {
     await this.assertKindPerm(req.user.sub, kind);
@@ -329,6 +336,7 @@ export class MastersController {
   @RequireAnyPermission(
     'masters.registrars.manage', 'masters.lead-managers.manage', 'masters.ipo-category.manage',
     'masters.relationships.manage', 'masters.upi-handles.manage', 'masters.anchors.manage', 'masters.sectors.manage', 'masters.industries.manage',
+    'series.manage',
   )
   async remove(@Req() req: any, @Param('kind') kind: string, @Param('id') id: string) {
     // Superadmin-only — mirrors admin.service.callerScope's own predicate
@@ -381,6 +389,10 @@ export class MastersController {
     if (kind === 'relationships') {
       const count = await this.prisma.investorProfile.count({ where: { relationship: name } });
       return { count, label: 'investor profile(s)' };
+    }
+    if (kind === 'printers') {
+      const rows: any[] = await (this.prisma as any).ipoSeriesStock.findMany({ where: { printer: { name } }, select: { ipo: { select: { symbol: true } } } });
+      return { count: rows.length, label: 'block(s) of application numbers', samples: [...new Set(rows.map((r) => r.ipo?.symbol).filter(Boolean))] as string[] };
     }
     if (kind === 'upi-handles') {
       // UPI-handle masters gate INPUT (what an investor can pick) — deleting

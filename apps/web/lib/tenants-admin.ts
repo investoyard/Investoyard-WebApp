@@ -829,7 +829,7 @@ export interface MasterRow {
   defaultRegulationBasis?: string | null;  // issue-types
   active: boolean;
 }
-export type MasterKind = 'lead-managers' | 'registrars' | 'sponsor-banks' | 'ipo-categories' | 'issue-types' | 'relationships' | 'upi-handles' | 'anchors' | 'sectors' | 'industries';
+export type MasterKind = 'lead-managers' | 'registrars' | 'sponsor-banks' | 'ipo-categories' | 'issue-types' | 'relationships' | 'upi-handles' | 'anchors' | 'sectors' | 'industries' | 'printers';
 export const fetchMaster = (kind: MasterKind) => authed<MasterRow[]>(`${API}/admin/masters/${kind}`, { method: 'GET' });
 export const createMaster = (kind: MasterKind, body: Partial<MasterRow>) =>
   authed<MasterRow>(`${API}/admin/masters/${kind}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -2060,7 +2060,11 @@ export interface SeriesIpoOption {
   stockCount: number; allocationCount: number;
 }
 export interface SeriesAllocationRow {
-  id: string; ipoId: string; brokerId: string; brokerName: string | null; ipoSymbol: string | null; ipoName: string | null;
+  /** brokerName is the display name of whoever got it: the broker, or the partner when recipientType is 'partner' */
+  id: string; ipoId: string; brokerId: string | null; tenantId: string | null; recipientType: 'broker' | 'partner'; partnerCode: string | null;
+  brokerName: string | null; ipoSymbol: string | null; ipoName: string | null;
+  /** from the block(s) the numbers came from */
+  printerName?: string | null;
   member: string; kind: string; from: number; to: number; width: number; count: number;
   status: 'active' | 'cancelled'; returnedToPool: boolean; cancelledAt: string | null; cancelReason: string | null; cancelledByName: string | null;
   toEmails: string; ccEmails: string | null; replyTo: string | null;
@@ -2071,6 +2075,7 @@ export interface SeriesAllocationRow {
 }
 export interface SeriesStockRow {
   id: string; member: string; kind: string; from: number; to: number; width: number; note: string | null;
+  printerId: string | null; printerName: string | null;
   total: number; ours: number; given: number; free: number; largestFree: number; nextFrom: number | null;
 }
 export interface SeriesIpoDetail {
@@ -2084,30 +2089,37 @@ export interface SeriesIpoDetail {
 }
 export interface SeriesAllocateLine { member: string; kind: string; count: number }
 export interface SeriesAllocateBody {
-  ipoId: string; brokerId: string; lines: SeriesAllocateLine[];
+  /** exactly one of brokerId / tenantId */
+  ipoId: string; brokerId?: string; tenantId?: string; lines: SeriesAllocateLine[];
   to?: string; cc?: string; replyTo?: string; note?: string; subject?: string; send?: boolean;
 }
 export interface SeriesPreview {
   ok: boolean;
   lines: (SeriesAllocateLine & { largest: number; hasStock: boolean; block: { from: number; to: number; width: number; fromText: string; toText: string } | null })[];
   standardSubject: string;
-  broker: { name: string; emails: string; defaultCc: string | null };
+  broker: { name: string; emails: string; defaultCc: string | null; type: 'broker' | 'partner' };
   email?: { subject: string; html: string };
 }
 export interface SeriesUsageRow {
-  id: string; brokerName: string | null; member: string; kind: string; status: string;
+  id: string; brokerName: string | null; recipientType?: 'broker' | 'partner'; member: string; kind: string; status: string;
   from: number; to: number; width: number; count: number; used: number; unused: number; allotted: number; rejected: number;
 }
 
 const postJ = <T,>(path: string, body: unknown) =>
   authed<T>(`${API}${path}`, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(body) });
 
+/** A partner or branch that can be given numbers, with suggested email addresses (its record has no email field). */
+export interface SeriesPartner {
+  id: string; name: string; code: string | null; type: string; parentName: string | null; emails: string; allocationCount: number;
+}
+export const fetchSeriesPartners = () => authed<SeriesPartner[]>(`${API}/admin/series/partners`, { method: 'GET' });
+export const updateSeriesStock = (b: { id: string; printerId?: string; note?: string }) => postJ<SeriesStockRow>('/admin/series/stock/update', b);
 export const fetchSeriesBrokers = () => authed<SeriesBroker[]>(`${API}/admin/series/brokers`, { method: 'GET' });
-export const createSeriesBroker = (b: Omit<SeriesBroker, 'id' | '_count'>) => postJ<SeriesBroker>('/admin/series/brokers', b);
+export const createSeriesBroker = (b: Omit<SeriesBroker, 'id' | '_count'>): Promise<SeriesBroker> => postJ<SeriesBroker>('/admin/series/brokers', b);
 export const updateSeriesBroker = (b: Partial<SeriesBroker> & { id: string }) => postJ<SeriesBroker>('/admin/series/brokers/update', b);
 export const fetchSeriesIpos = (q = '') => authed<SeriesIpoOption[]>(`${API}/admin/series/ipos?q=${encodeURIComponent(q)}`, { method: 'GET' });
 export const fetchSeriesIpo = (id: string) => authed<SeriesIpoDetail>(`${API}/admin/series/ipo?id=${encodeURIComponent(id)}`, { method: 'GET' });
-export const addSeriesStock = (b: { ipoId: string; member: string; kind: string; from: string; to: string; note?: string }) => postJ<any>('/admin/series/stock', b);
+export const addSeriesStock = (b: { ipoId: string; member: string; kind: string; from: string; to: string; note?: string; printerId?: string }) => postJ<any>('/admin/series/stock', b);
 export const deleteSeriesStock = (id: string) => postJ<{ ok: boolean }>('/admin/series/stock/delete', { id });
 export const previewSeriesAllocation = (b: SeriesAllocateBody) => postJ<SeriesPreview>('/admin/series/preview', b);
 /** Gives every line and sends ONE email; returns the rows created (one per line). */
@@ -2115,9 +2127,11 @@ export const allocateSeries = (b: SeriesAllocateBody) => postJ<SeriesAllocationR
 /** Sends the whole email again (all its lines not cancelled); returns those rows. */
 export const resendSeriesAllocation = (b: { id: string; to?: string; cc?: string; replyTo?: string }) => postJ<SeriesAllocationRow[]>('/admin/series/resend', b);
 export const cancelSeriesAllocation = (b: { id: string; reason?: string; returnToPool?: boolean }) => postJ<SeriesAllocationRow>('/admin/series/cancel', b);
-export const fetchSeriesAllocations = (f: { ipoId?: string; brokerId?: string }) =>
-  authed<SeriesAllocationRow[]>(`${API}/admin/series/allocations?ipoId=${encodeURIComponent(f.ipoId ?? '')}&brokerId=${encodeURIComponent(f.brokerId ?? '')}`, { method: 'GET' });
-export const exportSeriesAllocationsCsv = (f: { ipoId?: string; brokerId?: string }, name: string) =>
-  downloadCsv(`${API}/admin/series/allocations.csv?ipoId=${encodeURIComponent(f.ipoId ?? '')}&brokerId=${encodeURIComponent(f.brokerId ?? '')}`, `${name || 'series'}-allocations-${new Date().toISOString().slice(0, 10)}.csv`);
+const seriesFilterQs = (f: { ipoId?: string; brokerId?: string; tenantId?: string }) =>
+  `ipoId=${encodeURIComponent(f.ipoId ?? '')}&brokerId=${encodeURIComponent(f.brokerId ?? '')}&tenantId=${encodeURIComponent(f.tenantId ?? '')}`;
+export const fetchSeriesAllocations = (f: { ipoId?: string; brokerId?: string; tenantId?: string }) =>
+  authed<SeriesAllocationRow[]>(`${API}/admin/series/allocations?${seriesFilterQs(f)}`, { method: 'GET' });
+export const exportSeriesAllocationsCsv = (f: { ipoId?: string; brokerId?: string; tenantId?: string }, name: string) =>
+  downloadCsv(`${API}/admin/series/allocations.csv?${seriesFilterQs(f)}`, `${name || 'series'}-allocations-${new Date().toISOString().slice(0, 10)}.csv`);
 export const fetchSeriesUsage = (ipoId: string) =>
   authed<{ ipo: { id: string; symbol: string; name: string }; registrarFileImported: boolean; rows: SeriesUsageRow[] }>(`${API}/admin/series/usage?ipoId=${encodeURIComponent(ipoId)}`, { method: 'GET' });

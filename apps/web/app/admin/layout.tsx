@@ -105,6 +105,7 @@ const NAV: NavNode[] = [
     { href: '/admin/masters/anchors', label: 'Anchor Investors', perm: 'masters.anchors.manage' },
     { href: '/admin/masters/sectors', label: 'Sectors', perm: 'masters.sectors.manage' },
     { href: '/admin/masters/industries', label: 'Industries', perm: 'masters.industries.manage' },
+    { href: '/admin/masters/printers', label: 'Printers', perm: 'series.manage' },
     /* Exchanges master was a scaffold page with no live data behind it
        (operator decision 2026-09-10 — the real exchange config lives on
        Exchange Rails). Dropped from the sidebar; the perm key stays in

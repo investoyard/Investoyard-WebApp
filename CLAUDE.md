@@ -1026,7 +1026,15 @@ cd apps/mobile && npx tsc --noEmit                 # mobile typecheck
 
 **Testing it now that it holds real data**: Sir started using it the same afternoon (broker RAJUBHAI MODI, three PRISMOYO blocks). A probe must touch ONLY its own IPO and a broker named "ZZ PROBE BROKER", and report the real counts before and after. **Do not delete audit-log rows afterwards** — the classifier refuses it as undermining oversight, rightly; a probe's audit rows stay as the record that it ran (one `series.resend` row from 14:02 on 2026-12-10 is such a leftover).
 
-**Not done**: no broker portal (email only); the broker is not emailed about a cancellation.
+**Partners, inline add and printers (2026-12-11, operator)**
+- **"Give numbers" has a Broker | Partner switch.** Partner lists our active partners and branches (with partner code). An allocation stores exactly one of `brokerId` / `tenantId` (both nullable now; the service refuses neither or both). `brokerName` in every API output is the display name of whoever got it, broker or partner, plus `recipientType` and `partnerCode`, so older screens still read it.
+  - **A partner record has no email column.** The To box is pre-filled from the partner's empanelment profile `profile.contactEmail` (all 7 partners have one), then the published support email, then Admin login emails. **No partner login has an email** (measured), so that last source is empty today. Users are RLS-scoped, so the read clears the tenant setting in the same transaction.
+  - Records has one "Broker / partner" filter (`b:<id>` / `t:<id>`), the CSV gained "Given to", "Broker / partner", "Partner code" and "Printer", and Usage names the partner.
+- **"+ Add" beside the Broker picker** opens the same broker form; the new broker is selected after saving.
+- **Printers: Masters → Printers** (`SeriesPrinter`, a generic master kind `printers` gated on `series.manage`), seeded C111 · O111 · W111. A block (`IpoSeriesStock.printerId`) may name one, optional; **Edit** on a block changes its printer or note only, never its numbers. A printer used on a block can be switched off, not deleted. Internal reference only: **never in the email** (tested). An allocation's printer is read at read time from the block(s) its numbers came from, so setting a printer later shows on what was already given.
+- Verified: 22 checks on JPL with a throwaway block and FINWAVE as the partner (email stubbed), all rows deleted after; Sir's 8 allocations untouched.
+
+**Not done**: no broker portal (email only); the broker is not emailed about a cancellation; a partner does not see its blocks in its own admin.
 
 ## Open items
 - **PARTNER API — the partner's 2026-12-07 asks**: the application lookup and the one-call modify (lots, price, UPI, demat, PAN, name; NSE timestamp now kept and sent back) are LIVE. **Multiple bids (Bid 1–3) are on hold** until the operator has spoken to Sir. See *The application lookup* and *One modify for lots, price, UPI, demat, PAN and name*.

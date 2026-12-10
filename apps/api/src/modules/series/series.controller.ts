@@ -36,6 +36,15 @@ export class SeriesStockDto {
   @IsString() @MaxLength(20) from!: string;
   @IsString() @MaxLength(20) to!: string;
   @IsOptional() @IsString() @MaxLength(500) note?: string;
+  /** Masters -> Printers; optional */
+  @IsOptional() @IsString() @MaxLength(60) printerId?: string;
+}
+
+/** Change a block's printer (blank = none) or note. The numbers never change. */
+export class SeriesStockUpdateDto {
+  @IsString() id!: string;
+  @IsOptional() @IsString() @MaxLength(60) printerId?: string;
+  @IsOptional() @IsString() @MaxLength(500) note?: string;
 }
 
 export class SeriesIdDto {
@@ -51,7 +60,9 @@ export class SeriesAllocateLineDto {
 
 export class SeriesAllocateDto {
   @IsString() ipoId!: string;
-  @IsString() brokerId!: string;
+  /** exactly one of these: a broker from the list, or a partner / branch */
+  @IsOptional() @IsString() brokerId?: string;
+  @IsOptional() @IsString() tenantId?: string;
   /** one line per form type (each type once); all go in ONE email */
   @IsArray() @ArrayMinSize(1) @ArrayMaxSize(SERIES_KINDS.length) @ValidateNested({ each: true }) @Type(() => SeriesAllocateLineDto)
   lines!: SeriesAllocateLineDto[];
@@ -102,6 +113,9 @@ export class SeriesController {
     return this.svc.updateBroker(req.user?.sub, id, rest);
   }
 
+  @Get('partners')
+  partners() { return this.svc.listPartners(); }
+
   @Get('ipos')
   ipos(@Query('q') q?: string) { return this.svc.ipoOptions(q); }
 
@@ -110,6 +124,12 @@ export class SeriesController {
 
   @Post('stock')
   addStock(@Req() req: any, @Body() dto: SeriesStockDto) { return this.svc.addStock(req.user?.sub, dto); }
+
+  @Post('stock/update')
+  updateStock(@Req() req: any, @Body() dto: SeriesStockUpdateDto) {
+    const { id, printerId, note } = dto;
+    return this.svc.updateStock(req.user?.sub, id, { printerId: printerId === undefined ? undefined : printerId || null, note });
+  }
 
   @Post('stock/delete')
   deleteStock(@Req() req: any, @Body() dto: SeriesIdDto) { return this.svc.deleteStock(req.user?.sub, dto.id); }
@@ -133,13 +153,13 @@ export class SeriesController {
   }
 
   @Get('allocations')
-  allocations(@Query('ipoId') ipoId?: string, @Query('brokerId') brokerId?: string) {
-    return this.svc.allocations({ ipoId: ipoId || undefined, brokerId: brokerId || undefined });
+  allocations(@Query('ipoId') ipoId?: string, @Query('brokerId') brokerId?: string, @Query('tenantId') tenantId?: string) {
+    return this.svc.allocations({ ipoId: ipoId || undefined, brokerId: brokerId || undefined, tenantId: tenantId || undefined });
   }
 
   @Get('allocations.csv')
-  async allocationsCsv(@Res() res: any, @Query('ipoId') ipoId?: string, @Query('brokerId') brokerId?: string) {
-    const csv = await this.svc.allocationsCsv({ ipoId: ipoId || undefined, brokerId: brokerId || undefined });
+  async allocationsCsv(@Res() res: any, @Query('ipoId') ipoId?: string, @Query('brokerId') brokerId?: string, @Query('tenantId') tenantId?: string) {
+    const csv = await this.svc.allocationsCsv({ ipoId: ipoId || undefined, brokerId: brokerId || undefined, tenantId: tenantId || undefined });
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', 'attachment; filename="series-allocations.csv"');
     res.send(csv);

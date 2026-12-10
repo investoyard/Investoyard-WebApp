@@ -18,7 +18,7 @@ import { Modal } from '@/components/ui/Modal';
 import { SearchSelect } from '@/components/ui/SearchSelect';
 import { Toasts, useToast } from '@/components/ui/Toast';
 import * as api from '@/lib/tenants-admin';
-import type { SeriesAllocationRow, SeriesBroker, SeriesIpoDetail, SeriesIpoOption, SeriesUsageRow } from '@/lib/tenants-admin';
+import type { MasterRow, SeriesAllocationRow, SeriesBroker, SeriesIpoDetail, SeriesIpoOption, SeriesPartner, SeriesStockRow, SeriesUsageRow } from '@/lib/tenants-admin';
 
 type Push = (text: string, tone?: 'ok' | 'err') => void;
 type Tab = 'allocate' | 'records' | 'brokers' | 'usage';
@@ -44,6 +44,8 @@ export default function SeriesAdmin() {
   const toast = useToast();
   const [tab, setTab] = useState<Tab>('allocate');
   const [brokers, setBrokers] = useState<SeriesBroker[] | null>(null);
+  const [partners, setPartners] = useState<SeriesPartner[]>([]);
+  const [printers, setPrinters] = useState<MasterRow[]>([]);
   const [ipos, setIpos] = useState<SeriesIpoOption[]>([]);
   const [ipoQ, setIpoQ] = useState('');
   const [ipoId, setIpoId] = useState('');
@@ -58,6 +60,10 @@ export default function SeriesAdmin() {
   }, [toast.push]);
 
   useEffect(() => { loadBrokers(); }, [loadBrokers]);
+  useEffect(() => {
+    api.fetchSeriesPartners().then(setPartners).catch((e) => toast.push(e.message, 'err'));
+    api.fetchMaster('printers').then(setPrinters).catch(() => setPrinters([]));
+  }, [toast.push]);
   useEffect(() => {
     const t = setTimeout(() => api.fetchSeriesIpos(ipoQ).then(setIpos).catch(() => setIpos([])), ipoQ ? 250 : 0);
     return () => clearTimeout(t);
@@ -74,7 +80,7 @@ export default function SeriesAdmin() {
 
   return (
     <div>
-      <PageHead title="Series" sub="Give brokers blocks of our application numbers for an IPO, email them, and keep the record." />
+      <PageHead title="Series" sub="Give brokers and partners blocks of our application numbers for an IPO, email them, and keep the record." />
       <div className="seg" role="tablist" style={{ marginBottom: 16 }}>
         {([['allocate', 'Allocate'], ['records', 'Records'], ['brokers', `Brokers${brokers ? ` (${brokers.length})` : ''}`], ['usage', 'Usage']] as [Tab, string][]).map(([k, l]) => (
           <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>{l}</button>
@@ -97,10 +103,10 @@ export default function SeriesAdmin() {
       {tab === 'allocate' && (!ipoId
         ? <div className="banner info">Pick an IPO to see its series and give numbers to a broker.</div>
         : loadingIpo && !detail ? <Loader />
-        : detail && <AllocateView d={detail} brokers={brokers ?? []} push={toast.push} reload={() => loadIpo(ipoId)} />)}
-      {tab === 'records' && <RecordsView brokers={brokers ?? []} ipos={ipos} push={toast.push} />}
+        : detail && <AllocateView d={detail} brokers={brokers ?? []} partners={partners} printers={printers} push={toast.push} reload={() => loadIpo(ipoId)} reloadBrokers={loadBrokers} />)}
+      {tab === 'records' && <RecordsView brokers={brokers ?? []} partners={partners} ipos={ipos} push={toast.push} />}
       {tab === 'brokers' && <BrokersView brokers={brokers} push={toast.push} reload={loadBrokers} />}
-      {tab === 'usage' && (ipoId ? <UsageView ipoId={ipoId} /> : <div className="banner info">Pick an IPO to see how many of each broker’s numbers were used.</div>)}
+      {tab === 'usage' && (ipoId ? <UsageView ipoId={ipoId} /> : <div className="banner info">Pick an IPO to see how many of each broker’s and partner’s numbers were used.</div>)}
       <Toasts toasts={toast.toasts} />
     </div>
   );
@@ -108,7 +114,9 @@ export default function SeriesAdmin() {
 
 /* ── Allocate ─────────────────────────────────────────────────────────── */
 
-function AllocateView({ d, brokers, push, reload }: { d: SeriesIpoDetail; brokers: SeriesBroker[]; push: Push; reload: () => void }) {
+function AllocateView({ d, brokers, partners, printers, push, reload, reloadBrokers }: {
+  d: SeriesIpoDetail; brokers: SeriesBroker[]; partners: SeriesPartner[]; printers: MasterRow[]; push: Push; reload: () => void; reloadBrokers: () => Promise<unknown> | void;
+}) {
   const [resend, setResend] = useState<SeriesAllocationRow | null>(null);
   const [cancel, setCancel] = useState<SeriesAllocationRow | null>(null);
   const ipo = d.ipo;
@@ -132,8 +140,8 @@ function AllocateView({ d, brokers, push, reload }: { d: SeriesIpoDetail; broker
         </div>
       )}
 
-      <StockCard d={d} push={push} reload={reload} />
-      <GiveCard d={d} brokers={brokers} push={push} reload={reload} />
+      <StockCard d={d} printers={printers} push={push} reload={reload} />
+      <GiveCard d={d} brokers={brokers} partners={partners} push={push} reload={reload} reloadBrokers={reloadBrokers} />
 
       <div className="card">
         <div className="card-head">
@@ -151,8 +159,11 @@ function AllocateView({ d, brokers, push, reload }: { d: SeriesIpoDetail; broker
   );
 }
 
-function StockCard({ d, push, reload }: { d: SeriesIpoDetail; push: Push; reload: () => void }) {
+function StockCard({ d, printers, push, reload }: { d: SeriesIpoDetail; printers: MasterRow[]; push: Push; reload: () => void }) {
   const [member, setMember] = useState(d.members[0] ?? '');
+  const [printerId, setPrinterId] = useState('');
+  const [edit, setEdit] = useState<SeriesStockRow | null>(null);
+  const activePrinters = printers.filter((p) => p.active !== false);
   const [kind, setKind] = useState<string>('syndicate');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
@@ -163,7 +174,7 @@ function StockCard({ d, push, reload }: { d: SeriesIpoDetail; push: Push; reload
   const add = async () => {
     setBusy(true);
     try {
-      await api.addSeriesStock({ ipoId: d.ipo.id, member, kind, from, to, note });
+      await api.addSeriesStock({ ipoId: d.ipo.id, member, kind, from, to, note, printerId: printerId || undefined });
       push('Block added.');
       setFrom(''); setTo(''); setNote('');
       reload();
@@ -179,22 +190,26 @@ function StockCard({ d, push, reload }: { d: SeriesIpoDetail; push: Push; reload
       <div className="card-head"><h3>Blocks received</h3><span className="count-badge">{d.stock.length}</span></div>
       <div style={{ overflowX: 'auto' }}>
         <table className="table ser-tbl">
-          <thead><tr><th>Syndicate member</th><th>Type</th><th>From – To</th><th className="num">Total</th><th className="num">Ours</th><th className="num">Given</th><th className="num">Free</th><th>Next free</th><th /></tr></thead>
+          <thead><tr><th>Syndicate member</th><th>Type</th><th>Printer</th><th>From – To</th><th className="num">Total</th><th className="num">Ours</th><th className="num">Given</th><th className="num">Free</th><th>Next free</th><th /></tr></thead>
           <tbody>
             {d.stock.map((s) => (
               <tr key={s.id}>
                 <td>{s.member}{s.note && <div className="muted" style={{ fontSize: 12 }}>{s.note}</div>}</td>
                 <td>{kindLabel(s.kind)}</td>
+                <td>{s.printerName ?? <span className="muted">—</span>}</td>
                 <td className="mono">{range(s.from, s.to, s.width)}</td>
                 <td className="num">{n(s.total)}</td>
                 <td className="num" title="Our own printing / online numbers inside this block — never given to brokers">{n(s.ours)}</td>
                 <td className="num">{n(s.given)}</td>
                 <td className="num"><b>{n(s.free)}</b>{s.largestFree < s.free && <div className="muted" style={{ fontSize: 11.5 }}>largest run {n(s.largestFree)}</div>}</td>
                 <td className="mono">{s.nextFrom !== null ? formatSeriesNo(s.nextFrom, s.width) : '—'}</td>
-                <td><button className="btn btn-ghost btn-sm" onClick={() => remove(s.id)} aria-label="Remove block">Remove</button></td>
+                <td style={{ whiteSpace: 'nowrap' }}>
+                  <button className="btn btn-ghost btn-sm" onClick={() => setEdit(s)}>Edit</button>
+                  <button className="btn btn-ghost btn-sm" onClick={() => remove(s.id)} aria-label="Remove block">Remove</button>
+                </td>
               </tr>
             ))}
-            {!d.stock.length && <tr><td colSpan={9} className="muted">No block entered yet. Add the full range Sir received below.</td></tr>}
+            {!d.stock.length && <tr><td colSpan={10} className="muted">No block entered yet. Add the full range Sir received below.</td></tr>}
           </tbody>
         </table>
       </div>
@@ -209,6 +224,13 @@ function StockCard({ d, push, reload }: { d: SeriesIpoDetail; push: Push; reload
           <div className="field" style={{ minWidth: 180 }}>
             <label>Type</label>
             <select className="input" value={kind} onChange={(e) => setKind(e.target.value)}>{SERIES_KINDS.map((k) => <option key={k} value={k}>{SERIES_KIND_LABEL[k]}</option>)}</select>
+          </div>
+          <div className="field" style={{ minWidth: 130 }}>
+            <label>Printer (optional)</label>
+            <select className="input" value={printerId} onChange={(e) => setPrinterId(e.target.value)}>
+              <option value="">—</option>
+              {activePrinters.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
           </div>
           <div className="field" style={{ width: 150 }}>
             <label>From</label>
@@ -230,9 +252,44 @@ function StockCard({ d, push, reload }: { d: SeriesIpoDetail; push: Push; reload
           {d.ours.length
             ? d.ours.map((o, i) => <span key={i} className="mono" style={{ marginLeft: 8 }}>{o.label}: {range(o.range.from, Math.min(o.range.to, 999_999_999_999_999))}</span>)
             : <span style={{ marginLeft: 6 }}>none entered on the IPO form.</span>}
+          {!printers.length && <> Printers are listed under <a href="/admin/masters/printers">Masters → Printers</a>.</>}
         </div>
       </div>
+      {edit && <StockEditModal s={edit} printers={printers} onClose={() => setEdit(null)} push={push} onDone={() => { setEdit(null); reload(); }} />}
     </div>
+  );
+}
+
+/** Change a block's printer or note. The numbers of a block never change; remove and re-add it for that. */
+function StockEditModal({ s, printers, onClose, push, onDone }: { s: SeriesStockRow; printers: MasterRow[]; onClose: () => void; push: Push; onDone: () => void }) {
+  const [printerId, setPrinterId] = useState(s.printerId ?? '');
+  const [note, setNote] = useState(s.note ?? '');
+  const [busy, setBusy] = useState(false);
+  // the block's current printer stays offered even if it has been switched off since
+  const options = printers.filter((p) => p.active !== false || p.id === s.printerId);
+  const save = async () => {
+    setBusy(true);
+    try { await api.updateSeriesStock({ id: s.id, printerId, note }); push('Block saved.'); onDone(); }
+    catch (e: any) { push(e.message, 'err'); } finally { setBusy(false); }
+  };
+  return (
+    <Modal title="Edit block" sub={`${s.member} · ${kindLabel(s.kind)} · ${range(s.from, s.to, s.width)}`} onClose={onClose}>
+      <div className="form-grid one">
+        <div className="field">
+          <label>Printer</label>
+          <select className="input" value={printerId} onChange={(e) => setPrinterId(e.target.value)}>
+            <option value="">—</option>
+            {options.map((p) => <option key={p.id} value={p.id}>{p.name}{p.active === false ? ' (switched off)' : ''}</option>)}
+          </select>
+        </div>
+        <div className="field"><label>Note (optional)</label><input className="input" value={note} onChange={(e) => setNote(e.target.value)} /></div>
+      </div>
+      <div className="muted" style={{ fontSize: 12.5, marginTop: 8 }}>The printer is for internal reference only and is never shown in the email. To change the numbers, remove the block and add it again.</div>
+      <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 14 }}>
+        <button className="btn btn-secondary" onClick={onClose}>Close</button>
+        <button className="btn btn-primary" disabled={busy} onClick={save}>Save</button>
+      </div>
+    </Modal>
   );
 }
 
@@ -240,9 +297,14 @@ function StockCard({ d, push, reload }: { d: SeriesIpoDetail; push: Push; reload
 interface GiveLine { key: number; series: string; count: string }
 const seriesKey = (s: { member: string; kind: string }) => `${s.member}\u0000${s.kind}`;
 
-function GiveCard({ d, brokers, push, reload }: { d: SeriesIpoDetail; brokers: SeriesBroker[]; push: Push; reload: () => void }) {
+function GiveCard({ d, brokers, partners, push, reload, reloadBrokers }: {
+  d: SeriesIpoDetail; brokers: SeriesBroker[]; partners: SeriesPartner[]; push: Push; reload: () => void; reloadBrokers: () => Promise<unknown> | void;
+}) {
   const active = brokers.filter((b) => b.active);
+  const [recipType, setRecipType] = useState<'broker' | 'partner'>('broker');
   const [brokerId, setBrokerId] = useState('');
+  const [tenantId, setTenantId] = useState('');
+  const [addBroker, setAddBroker] = useState(false);
   const [lines, setLines] = useState<GiveLine[]>(() => [{ key: 1, series: d.series[0] ? seriesKey(d.series[0]) : '', count: '' }]);
   const [to, setTo] = useState('');
   const [cc, setCc] = useState('');
@@ -254,8 +316,16 @@ function GiveCard({ d, brokers, push, reload }: { d: SeriesIpoDetail; brokers: S
   const [busy, setBusy] = useState(false);
 
   useEffect(() => { setReplyTo(readReply()); }, []);
-  const broker = active.find((b) => b.id === brokerId) ?? null;
-  useEffect(() => { setTo(broker?.emails ?? ''); setCc(broker?.defaultCc ?? ''); setPreview(null); }, [broker?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  // whoever the numbers go to: a broker from our list, or one of our partners / branches
+  const chosenBroker = recipType === 'broker' ? active.find((b) => b.id === brokerId) ?? null : null;
+  const chosenPartner = recipType === 'partner' ? partners.find((t) => t.id === tenantId) ?? null : null;
+  const recipientKey = chosenBroker ? `b:${chosenBroker.id}` : chosenPartner ? `t:${chosenPartner.id}` : '';
+  const broker = chosenBroker || chosenPartner;
+  useEffect(() => {
+    setTo(chosenBroker?.emails ?? chosenPartner?.emails ?? '');
+    setCc(chosenBroker?.defaultCc ?? '');
+    setPreview(null);
+  }, [recipientKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const linesSig = lines.map((l) => `${l.series}|${l.count}`).join(',');
   useEffect(() => { setPreview(null); }, [linesSig, note, subject]);
 
@@ -282,7 +352,10 @@ function GiveCard({ d, brokers, push, reload }: { d: SeriesIpoDetail; brokers: S
       if (!s || !c) return null;
       out.push({ member: s.member, kind: s.kind, count: c });
     }
-    return { ipoId: d.ipo.id, brokerId: broker.id, lines: out, to, cc, replyTo, note, subject: subject.trim() || undefined, send };
+    return {
+      ipoId: d.ipo.id, ...(chosenBroker ? { brokerId: chosenBroker.id } : { tenantId: chosenPartner!.id }),
+      lines: out, to, cc, replyTo, note, subject: subject.trim() || undefined, send,
+    };
   };
   const total = lines.reduce((n, l) => n + (/^\d+$/.test(l.count) ? Number(l.count) : 0), 0);
 
@@ -313,15 +386,45 @@ function GiveCard({ d, brokers, push, reload }: { d: SeriesIpoDetail; brokers: S
   }
   return (
     <div className="card" style={{ marginBottom: 16 }}>
-      <div className="card-head"><h3>Give numbers to a broker</h3></div>
+      <div className="card-head"><h3>Give numbers to a broker or partner</h3></div>
       <div style={{ padding: '14px 20px' }}>
-        {!active.length && <div className="banner info" style={{ marginBottom: 12 }}>No active broker yet. Add one on the Brokers tab.</div>}
-        <div className="filter-row">
-          <div className="field" style={{ minWidth: 260, flex: 1, maxWidth: 520 }}>
-            <label>Broker</label>
-            <SearchSelect options={active.map((b) => ({ value: b.id, label: b.name, sub: b.emails }))} value={brokerId} onChange={setBrokerId} placeholder="Pick a broker" />
-          </div>
+        <div className="seg" role="tablist" aria-label="Send to" style={{ marginBottom: 12 }}>
+          {([['broker', 'Broker'], ['partner', 'Partner']] as const).map(([k, l]) => (
+            <button key={k} role="tab" aria-selected={recipType === k} className={recipType === k ? 'on' : ''} onClick={() => setRecipType(k)}>{l}</button>
+          ))}
         </div>
+        {recipType === 'broker' && !active.length && <div className="banner info" style={{ marginBottom: 12 }}>No active broker yet. Use + Add to create one.</div>}
+        {recipType === 'partner' && !partners.length && <div className="banner info" style={{ marginBottom: 12 }}>No active partner or branch found.</div>}
+        <div className="filter-row" style={{ alignItems: 'flex-end' }}>
+          {recipType === 'broker' ? (
+            <>
+              <div className="field" style={{ minWidth: 260, flex: 1, maxWidth: 520 }}>
+                <label>Broker</label>
+                <SearchSelect options={active.map((b) => ({ value: b.id, label: b.name, sub: b.emails }))} value={brokerId} onChange={setBrokerId} placeholder="Pick a broker" />
+              </div>
+              <button className="btn btn-secondary" onClick={() => setAddBroker(true)} title="Add a broker who is not in the list">+ Add</button>
+            </>
+          ) : (
+            <div className="field" style={{ minWidth: 260, flex: 1, maxWidth: 520 }}>
+              <label>Partner</label>
+              <SearchSelect
+                options={partners.map((t) => ({
+                  value: t.id,
+                  label: t.code ? `${t.name} (${t.code})` : t.name,
+                  sub: [t.type === 'branch' ? `Branch${t.parentName ? ` of ${t.parentName}` : ''}` : 'Partner', t.emails || 'no email on file'].join(' · '),
+                }))}
+                value={tenantId} onChange={setTenantId} placeholder="Pick a partner or branch"
+              />
+            </div>
+          )}
+        </div>
+        {chosenPartner && !chosenPartner.emails && (
+          <div className="banner warn" style={{ marginBottom: 12 }}>This partner has no email address on file. Enter one in To below.</div>
+        )}
+        {addBroker && (
+          <BrokerModal b={null} onClose={() => setAddBroker(false)} push={push}
+            onDone={async (saved) => { setAddBroker(false); await reloadBrokers(); if (saved) { setRecipType('broker'); setBrokerId(saved.id); } }} />
+        )}
 
         <div style={{ overflowX: 'auto', marginBottom: 6 }}>
           <table className="table ser-tbl">
@@ -357,7 +460,7 @@ function GiveCard({ d, brokers, push, reload }: { d: SeriesIpoDetail; brokers: S
           <div className="form-grid" style={{ marginBottom: 12 }}>
             <div className="field"><label>To</label><input className="input" value={to} onChange={(e) => setTo(e.target.value)} /></div>
             <div className="field"><label>CC (optional)</label><input className="input" value={cc} placeholder="comma-separated" onChange={(e) => setCc(e.target.value)} /></div>
-            <div className="field"><label>Reply-To (optional)</label><input className="input" value={replyTo} placeholder="where the broker’s reply goes" onChange={(e) => setReplyTo(e.target.value)} /></div>
+            <div className="field"><label>Reply-To (optional)</label><input className="input" value={replyTo} placeholder="where the reply goes" onChange={(e) => setReplyTo(e.target.value)} /></div>
             <div className="field full"><label>Subject (optional)</label><input className="input" value={subject} placeholder={preview?.standardSubject ?? 'Leave blank for the standard subject'} onChange={(e) => setSubject(e.target.value)} /></div>
             <div className="field full"><label>Note in the email (optional)</label><input className="input" value={note} onChange={(e) => setNote(e.target.value)} /></div>
           </div>
@@ -365,7 +468,7 @@ function GiveCard({ d, brokers, push, reload }: { d: SeriesIpoDetail; brokers: S
 
         <div style={{ marginBottom: 12 }}>
           <button className="btn btn-secondary" disabled={busy || !body()} onClick={doPreview}>Preview</button>
-          {!body() && <span className="muted" style={{ fontSize: 12.5, marginLeft: 10 }}>Pick a broker and enter how many on every line.</span>}
+          {!body() && <span className="muted" style={{ fontSize: 12.5, marginLeft: 10 }}>Pick a {recipType} and enter how many on every line.</span>}
         </div>
 
         {preview && (preview.ok ? (
@@ -414,14 +517,14 @@ function AllocTable({ rows, showIpo, onResend, onCancel }: { rows: SeriesAllocat
   return (
     <div style={{ overflowX: 'auto' }}>
       <table className="table ser-tbl">
-        <thead><tr><th>Date</th>{showIpo && <th>IPO</th>}<th>Broker</th><th>Type</th><th>From – To</th><th className="num">Count</th><th>Email</th><th>Given by</th><th /></tr></thead>
+        <thead><tr><th>Date</th>{showIpo && <th>IPO</th>}<th>Given to</th><th>Type</th><th>From – To</th><th className="num">Count</th><th>Email</th><th>Given by</th><th /></tr></thead>
         <tbody>
           {rows.map((a) => (
             <tr key={a.id} style={a.status === 'cancelled' ? { opacity: 0.6 } : undefined}>
               <td style={{ whiteSpace: 'nowrap' }}>{when(a.createdAt)}</td>
               {showIpo && <td>{a.ipoSymbol}</td>}
-              <td>{a.brokerName}<div className="muted" style={{ fontSize: 12 }}>{a.toEmails}{a.ccEmails ? ` · cc ${a.ccEmails}` : ''}</div></td>
-              <td>{kindLabel(a.kind)}<div className="muted" style={{ fontSize: 12 }}>{a.member}{(inBatch.get(a.batchId) ?? 1) > 1 ? ` · one email with ${inBatch.get(a.batchId)} lines` : ''}</div></td>
+              <td>{a.brokerName}{a.recipientType === 'partner' && <span className="st brand" style={{ marginLeft: 6 }}>Partner{a.partnerCode ? ` ${a.partnerCode}` : ''}</span>}<div className="muted" style={{ fontSize: 12 }}>{a.toEmails}{a.ccEmails ? ` · cc ${a.ccEmails}` : ''}</div></td>
+              <td>{kindLabel(a.kind)}<div className="muted" style={{ fontSize: 12 }}>{a.member}{a.printerName ? ` · printer ${a.printerName}` : ''}{(inBatch.get(a.batchId) ?? 1) > 1 ? ` · one email with ${inBatch.get(a.batchId)} lines` : ''}</div></td>
               <td className="mono" style={{ whiteSpace: 'nowrap' }}>{range(a.from, a.to, a.width)}</td>
               <td className="num">{n(a.count)}</td>
               <td><EmailChip a={a} />{a.status === 'cancelled' && a.cancelReason && <div className="muted" style={{ fontSize: 12 }}>{a.cancelReason}</div>}</td>
@@ -500,16 +603,19 @@ function CancelModal({ a, onClose, push, onDone }: { a: SeriesAllocationRow; onC
 
 /* ── Records ──────────────────────────────────────────────────────────── */
 
-function RecordsView({ brokers, ipos, push }: { brokers: SeriesBroker[]; ipos: SeriesIpoOption[]; push: Push }) {
-  const [brokerId, setBrokerId] = useState('');
+function RecordsView({ brokers, partners, ipos, push }: { brokers: SeriesBroker[]; partners: SeriesPartner[]; ipos: SeriesIpoOption[]; push: Push }) {
+  // one filter for both: 'b:<id>' a broker, 't:<id>' a partner
+  const [who, setWho] = useState('');
+  const brokerId = who.startsWith('b:') ? who.slice(2) : '';
+  const tenantId = who.startsWith('t:') ? who.slice(2) : '';
   const [ipoId, setIpoId] = useState('');
   const [rows, setRows] = useState<SeriesAllocationRow[] | null>(null);
   const [resend, setResend] = useState<SeriesAllocationRow | null>(null);
   const [cancel, setCancel] = useState<SeriesAllocationRow | null>(null);
   const load = useCallback(() => {
     setRows(null);
-    api.fetchSeriesAllocations({ ipoId, brokerId }).then(setRows).catch((e) => { push(e.message, 'err'); setRows([]); });
-  }, [ipoId, brokerId, push]);
+    api.fetchSeriesAllocations({ ipoId, brokerId, tenantId }).then(setRows).catch((e) => { push(e.message, 'err'); setRows([]); });
+  }, [ipoId, brokerId, tenantId, push]);
   useEffect(() => { load(); }, [load]);
   const withGiven = ipos.filter((i) => i.allocationCount > 0);
   const totals = useMemo(() => (rows ?? []).filter((r) => r.status === 'active').reduce((s, r) => s + r.count, 0), [rows]);
@@ -517,10 +623,13 @@ function RecordsView({ brokers, ipos, push }: { brokers: SeriesBroker[]; ipos: S
     <>
       <div className="filter-row">
         <div className="field" style={{ minWidth: 240 }}>
-          <label>Broker</label>
-          <select className="input" value={brokerId} onChange={(e) => setBrokerId(e.target.value)}>
-            <option value="">All brokers</option>
-            {brokers.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+          <label>Broker / partner</label>
+          <select className="input" value={who} onChange={(e) => setWho(e.target.value)}>
+            <option value="">All brokers and partners</option>
+            <optgroup label="Brokers">{brokers.map((b) => <option key={b.id} value={`b:${b.id}`}>{b.name}</option>)}</optgroup>
+            {partners.some((t) => t.allocationCount > 0) && (
+              <optgroup label="Partners">{partners.filter((t) => t.allocationCount > 0).map((t) => <option key={t.id} value={`t:${t.id}`}>{t.name}{t.code ? ` (${t.code})` : ''}</option>)}</optgroup>
+            )}
           </select>
         </div>
         <div className="field" style={{ minWidth: 240 }}>
@@ -530,7 +639,7 @@ function RecordsView({ brokers, ipos, push }: { brokers: SeriesBroker[]; ipos: S
             {withGiven.map((i) => <option key={i.id} value={i.id}>{i.symbol} — {i.name}</option>)}
           </select>
         </div>
-        <button className="btn btn-secondary" disabled={!rows?.length} onClick={() => api.exportSeriesAllocationsCsv({ ipoId, brokerId }, 'series').catch((e) => push(e.message, 'err'))}>Export to Excel</button>
+        <button className="btn btn-secondary" disabled={!rows?.length} onClick={() => api.exportSeriesAllocationsCsv({ ipoId, brokerId, tenantId }, 'series').catch((e) => push(e.message, 'err'))}>Export to Excel</button>
       </div>
       <div className="card">
         <div className="card-head">
@@ -581,7 +690,7 @@ function BrokersView({ brokers, push, reload }: { brokers: SeriesBroker[] | null
   );
 }
 
-function BrokerModal({ b, onClose, push, onDone }: { b: SeriesBroker | null; onClose: () => void; push: Push; onDone: () => void }) {
+function BrokerModal({ b, onClose, push, onDone }: { b: SeriesBroker | null; onClose: () => void; push: Push; onDone: (saved?: SeriesBroker) => void }) {
   const [f, setF] = useState({
     name: b?.name ?? '', contactPerson: b?.contactPerson ?? '', mobile: b?.mobile ?? '',
     emails: b?.emails ?? '', defaultCc: b?.defaultCc ?? '', notes: b?.notes ?? '', active: b?.active ?? true,
@@ -591,10 +700,9 @@ function BrokerModal({ b, onClose, push, onDone }: { b: SeriesBroker | null; onC
   const save = async () => {
     setBusy(true);
     try {
-      if (b) await api.updateSeriesBroker({ id: b.id, ...f });
-      else await api.createSeriesBroker(f);
+      const saved = b ? await api.updateSeriesBroker({ id: b.id, ...f }) : await api.createSeriesBroker(f);
       push(b ? 'Broker saved.' : 'Broker added.');
-      onDone();
+      onDone(saved);
     } catch (e: any) { push(e.message, 'err'); } finally { setBusy(false); }
   };
   return (
@@ -635,11 +743,11 @@ function UsageView({ ipoId }: { ipoId: string }) {
         {!d.rows.length ? <div className="muted" style={{ padding: '14px 20px' }}>No numbers were given for this IPO.</div> : (
           <div style={{ overflowX: 'auto' }}>
             <table className="table ser-tbl">
-              <thead><tr><th>Broker</th><th>Type</th><th>From – To</th><th className="num">Given</th><th className="num">Used</th><th className="num">Not used</th><th className="num">Allotted</th><th className="num">Rejected</th></tr></thead>
+              <thead><tr><th>Given to</th><th>Type</th><th>From – To</th><th className="num">Given</th><th className="num">Used</th><th className="num">Not used</th><th className="num">Allotted</th><th className="num">Rejected</th></tr></thead>
               <tbody>
                 {d.rows.map((r) => (
                   <tr key={r.id} style={r.status === 'cancelled' ? { opacity: 0.6 } : undefined}>
-                    <td>{r.brokerName}{r.status === 'cancelled' && <span className="st mut" style={{ marginLeft: 6 }}>Cancelled</span>}</td>
+                    <td>{r.brokerName}{r.recipientType === 'partner' && <span className="st brand" style={{ marginLeft: 6 }}>Partner</span>}{r.status === 'cancelled' && <span className="st mut" style={{ marginLeft: 6 }}>Cancelled</span>}</td>
                     <td>{kindLabel(r.kind)}</td>
                     <td className="mono" style={{ whiteSpace: 'nowrap' }}>{range(r.from, r.to, r.width)}</td>
                     <td className="num">{n(r.count)}</td>

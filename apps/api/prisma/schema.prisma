@@ -284,6 +284,8 @@ model Tenant {
   settings          TenantSetting[]
   partnerApiKeys    PartnerApiKey[]
   content           TenantContent[]
+  /// application-number blocks given to this partner (Series, 2026-12-11)
+  seriesAllocations SeriesAllocation[]
 
   @@index([parentId])
   @@index([type])
@@ -1828,6 +1830,17 @@ model SeriesBroker {
   allocations   SeriesAllocation[]
 }
 
+/// Printers named on a block of application numbers (2026-12-11), internal reference.
+/// Masters -> Printers. A printer used on a block can be switched off, not deleted.
+model SeriesPrinter {
+  id        String           @id @default(uuid())
+  name      String           @unique
+  active    Boolean          @default(true)
+  createdAt DateTime         @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime         @updatedAt @db.Timestamptz(3)
+  stock     IpoSeriesStock[]
+}
+
 /// The full blocks of application numbers Sir received for an IPO (2026-12-10).
 /// Our own printing / online ranges (Ipo.extra.pdfSeries / onlineSeries) may sit
 /// inside a block; they are kept out of what brokers get automatically.
@@ -1844,6 +1857,9 @@ model IpoSeriesStock {
   /// digit count when the series starts with a zero, else 0 (display only)
   width       Int      @default(0)
   note        String?
+  /// the printer (Masters -> Printers), internal reference only; never in the broker email
+  printerId   String?
+  printer     SeriesPrinter? @relation(fields: [printerId], references: [id], onDelete: Restrict)
   createdById String?
   createdAt   DateTime @default(now()) @db.Timestamptz(3)
 
@@ -1857,8 +1873,11 @@ model SeriesAllocation {
   id              String       @id @default(uuid())
   ipoId           String
   ipo             Ipo          @relation(fields: [ipoId], references: [id], onDelete: Restrict)
-  brokerId        String
-  broker          SeriesBroker @relation(fields: [brokerId], references: [id], onDelete: Restrict)
+  /// exactly one of brokerId / tenantId is set (2026-12-11: a block can go to a partner)
+  brokerId        String?
+  broker          SeriesBroker? @relation(fields: [brokerId], references: [id], onDelete: Restrict)
+  tenantId        String?
+  tenant          Tenant?       @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   /// copied from the stock row at the time, so the record reads the same if the stock is edited later
   member          String
   kind            String
@@ -1892,5 +1911,6 @@ model SeriesAllocation {
 
   @@index([ipoId])
   @@index([brokerId])
+  @@index([tenantId])
   @@index([batchId])
 }

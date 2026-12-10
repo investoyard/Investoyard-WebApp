@@ -18,11 +18,30 @@ const day = (d: Date | null | undefined) => (d ? d.toISOString().slice(0, 10) : 
 const clean = (v: unknown) => String(v ?? '').trim();
 const emailList = (v: unknown) => splitEmails(v).join(', ');
 
+/** What every allocation read needs: the broker or partner it went to, and the IPO. */
+const ALLOC_INCLUDE = {
+  broker: { select: { name: true } },
+  tenant: { select: { name: true, code: true } },
+  ipo: { select: { symbol: true, name: true } },
+} as const;
+
+/** Who an allocation goes to: a broker from our list, or one of our partners / branches. */
+interface Recipient {
+  type: 'broker' | 'partner';
+  id: string;
+  name: string;
+  contactPerson: string | null;
+  emails: string;
+  defaultCc: string;
+  active: boolean;
+}
+
 export interface BrokerInput { name: string; contactPerson?: string; mobile?: string; emails: string; defaultCc?: string; active?: boolean; notes?: string }
-export interface StockInput { ipoId: string; member: string; kind: string; from: string; to: string; note?: string }
+export interface StockInput { ipoId: string; member: string; kind: string; from: string; to: string; note?: string; printerId?: string }
 export interface AllocateLine { member: string; kind: string; count: number }
 export interface AllocateInput {
-  ipoId: string; brokerId: string; lines: AllocateLine[];
+  /** exactly one of brokerId (a broker) or tenantId (a partner / branch) */
+  ipoId: string; brokerId?: string; tenantId?: string; lines: AllocateLine[];
   to?: string; cc?: string; replyTo?: string; note?: string; subject?: string; send?: boolean;
 }
 
@@ -110,6 +129,72 @@ export class SeriesService {
     }
   }
 
+  /* ── partners ────────────────────────────────────────────────────────── */
+
+  /**
+   * Suggested email addresses per partner: the contact email from its empanelment
+   * profile, the support email from its published contact details, then the
+   * emails of its Admin logins (or any other active login). Users are RLS-scoped, so
+   * the read clears the tenant setting first (the pooled-connection rule).
+   */
+  private async partnerEmails(tenantIds: string[]): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    if (!tenantIds.length) return out;
+    const [, members, contacts, tenants]: any[] = await this.run(() => this.prisma.$transaction([
+      this.prisma.$executeRaw`SELECT set_config('app.current_tenant_id', '', true)`,
+      this.prisma.membership.findMany({
+        where: { tenantId: { in: tenantIds }, status: 'active', user: { status: 'active', email: { not: null } } },
+        select: { tenantId: true, role: { select: { name: true } }, user: { select: { email: true } } },
+      }),
+      this.prisma.tenantContent.findMany({ where: { tenantId: { in: tenantIds }, key: 'contact' }, select: { tenantId: true, value: true } }),
+      this.prisma.tenant.findMany({ where: { id: { in: tenantIds } }, select: { id: true, profile: true } }),
+    ]));
+    for (const id of tenantIds) {
+      const list: string[] = [];
+      // the contact email from the partner's empanelment profile comes first: every partner has one
+      const profileEmail = (tenants as any[]).find((t) => t.id === id)?.profile?.contactEmail;
+      if (profileEmail) list.push(String(profileEmail));
+      const support = (contacts as any[]).find((c) => c.tenantId === id)?.value?.supportEmail;
+      if (support) list.push(String(support));
+      const mine = (members as any[]).filter((m) => m.tenantId === id);
+      const admins = mine.filter((m) => /admin/i.test(m.role?.name ?? '')).map((m) => m.user.email);
+      list.push(...(admins.length ? admins : mine.map((m) => m.user.email)));
+      const seen = new Set<string>();
+      const good = splitEmails(list.join(',')).filter((e) => !badEmails(e).length && !seen.has(e.toLowerCase()) && seen.add(e.toLowerCase()));
+      out.set(id, good.join(', '));
+    }
+    return out;
+  }
+
+  /** Our partners and branches that can be given numbers, with suggested email addresses. */
+  async listPartners() {
+    const rows: any[] = await this.run(() => this.prisma.tenant.findMany({
+      where: { type: { in: ['partner', 'branch'] as any }, status: 'active' },
+      select: { id: true, name: true, code: true, type: true, parent: { select: { name: true } }, _count: { select: { seriesAllocations: true } } } as any,
+      orderBy: { name: 'asc' },
+    }));
+    const emails = await this.partnerEmails(rows.map((r) => r.id));
+    return rows.map((r) => ({
+      id: r.id, name: r.name, code: r.code ?? null, type: r.type, parentName: r.parent?.name ?? null,
+      emails: emails.get(r.id) ?? '', allocationCount: r._count?.seriesAllocations ?? 0,
+    }));
+  }
+
+  /** The broker or partner an allocation names. Exactly one of the two must be given. */
+  private async recipient(a: { brokerId?: string; tenantId?: string }): Promise<Recipient> {
+    const brokerId = clean(a.brokerId), tenantId = clean(a.tenantId);
+    if (!!brokerId === !!tenantId) throw new BadRequestException('Pick a broker or a partner.');
+    if (brokerId) {
+      const b: any = await this.run(() => this.db().seriesBroker.findUnique({ where: { id: brokerId } }));
+      if (!b) throw new NotFoundException('No such broker.');
+      return { type: 'broker', id: b.id, name: b.name, contactPerson: b.contactPerson ?? null, emails: b.emails, defaultCc: b.defaultCc ?? '', active: b.active };
+    }
+    const t: any = await this.run(() => this.prisma.tenant.findUnique({ where: { id: tenantId }, select: { id: true, name: true, type: true, status: true } }));
+    if (!t || (t.type !== 'partner' && t.type !== 'branch')) throw new NotFoundException('No such partner.');
+    const emails = (await this.partnerEmails([t.id])).get(t.id) ?? '';
+    return { type: 'partner', id: t.id, name: t.name, contactPerson: null, emails, defaultCc: '', active: t.status === 'active' };
+  }
+
   /* ── IPOs ────────────────────────────────────────────────────────────── */
 
   /** The IPO picker: IPOs with series entered, plus those opening or closing within 60 days, or matching `q`. */
@@ -159,11 +244,17 @@ export class SeriesService {
   }
 
   private stockOut(s: any) {
-    return { id: s.id, member: s.member, kind: s.kind, from: num(s.fromNo), to: num(s.toNo), width: s.width, note: s.note, createdAt: s.createdAt };
+    return {
+      id: s.id, member: s.member, kind: s.kind, from: num(s.fromNo), to: num(s.toNo), width: s.width, note: s.note, createdAt: s.createdAt,
+      printerId: s.printerId ?? null, printerName: s.printer?.name ?? null,
+    };
   }
   private allocOut(a: any) {
     return {
-      id: a.id, ipoId: a.ipoId, brokerId: a.brokerId, brokerName: a.broker?.name ?? null,
+      id: a.id, ipoId: a.ipoId, brokerId: a.brokerId ?? null, tenantId: a.tenantId ?? null,
+      recipientType: a.tenantId ? 'partner' : 'broker',
+      // the display name of whoever got it, broker or partner (kept as brokerName so older screens still read it)
+      brokerName: a.broker?.name ?? a.tenant?.name ?? null, partnerCode: a.tenant?.code ?? null,
       ipoSymbol: a.ipo?.symbol ?? null, ipoName: a.ipo?.name ?? null,
       member: a.member, kind: a.kind, from: num(a.fromNo), to: num(a.toNo), width: a.width, count: a.count,
       status: a.status, returnedToPool: a.returnedToPool, cancelledAt: a.cancelledAt, cancelReason: a.cancelReason, cancelledByName: a.cancelledByName,
@@ -178,11 +269,11 @@ export class SeriesService {
   async ipoDetail(ipoId: string) {
     const ipo = await this.ipoRow(ipoId);
     const [stock, allocs] = await this.run(() => Promise.all([
-      this.db().ipoSeriesStock.findMany({ where: { ipoId }, orderBy: { fromNo: 'asc' } }),
-      this.db().seriesAllocation.findMany({ where: { ipoId }, orderBy: { createdAt: 'desc' }, include: { broker: { select: { name: true } } } }),
+      this.db().ipoSeriesStock.findMany({ where: { ipoId }, orderBy: { fromNo: 'asc' }, include: { printer: { select: { name: true } } } }),
+      this.db().seriesAllocation.findMany({ where: { ipoId }, orderBy: { createdAt: 'desc' }, include: { broker: { select: { name: true } }, tenant: { select: { name: true, code: true } } } }),
     ]));
     const stockRows = (stock as any[]).map((s) => this.stockOut(s));
-    const allocRows = (allocs as any[]).map((a) => this.allocOut(a));
+    const allocRows = await this.withPrinters((allocs as any[]).map((a) => this.allocOut(a)));
     const oursList = ourSeriesRanges(ipo.extra);
     const ours = oursList.map((o) => o.range);
     const given: GivenRow[] = allocRows.map((a) => ({ id: a.id, from: a.from, to: a.to, status: a.status, returnedToPool: a.returnedToPool }));
@@ -226,11 +317,38 @@ export class SeriesService {
       throw new ConflictException(`This block overlaps one already entered (${formatSeriesNo(num(clash.fromNo), clash.width)}–${formatSeriesNo(num(clash.toNo), clash.width)}). Each number may be entered once.`);
     }
     const width = Math.max(seriesWidth(s.from), seriesWidth(s.to));
+    const printerId = await this.checkPrinter(s.printerId);
     const row: any = await this.run(() => this.db().ipoSeriesStock.create({
-      data: { ipoId: s.ipoId, member, kind: s.kind, fromNo: BigInt(from), toNo: BigInt(to), width, note: clean(s.note) || null, createdById: actorId ?? null },
+      data: { ipoId: s.ipoId, member, kind: s.kind, fromNo: BigInt(from), toNo: BigInt(to), width, note: clean(s.note) || null, printerId, createdById: actorId ?? null },
+      include: { printer: { select: { name: true } } },
     }));
     await this.audit(actorId, 'series.stock.add', row.id, `${ipo.symbol} ${formatSeriesNo(from, width)}–${formatSeriesNo(to, width)}`, { member, kind: s.kind, count: to - from + 1 });
     return this.stockOut(row);
+  }
+
+  /** A printer id from Masters -> Printers, or null. An inactive printer cannot be put on a block. */
+  private async checkPrinter(id?: string | null): Promise<string | null> {
+    const v = clean(id);
+    if (!v) return null;
+    const p: any = await this.run(() => this.db().seriesPrinter.findUnique({ where: { id: v } }));
+    if (!p) throw new BadRequestException('No such printer. Add it under Masters -> Printers.');
+    if (!p.active) throw new BadRequestException(`Printer ${p.name} is switched off. Switch it on under Masters -> Printers first.`);
+    return p.id;
+  }
+
+  /** Change a block's printer or note. The numbers of a block never change; remove and re-add for that. */
+  async updateStock(actorId: string | undefined, id: string, o: { printerId?: string | null; note?: string }) {
+    const row: any = await this.run(() => this.db().ipoSeriesStock.findUnique({ where: { id }, include: { ipo: { select: { symbol: true } }, printer: { select: { name: true } } } }));
+    if (!row) throw new NotFoundException('No such block.');
+    const data: Record<string, unknown> = {};
+    if (o.printerId !== undefined) data.printerId = o.printerId === row.printerId ? row.printerId : await this.checkPrinter(o.printerId);
+    if (o.note !== undefined) data.note = clean(o.note) || null;
+    if (!Object.keys(data).length) return this.stockOut(row);
+    const out: any = await this.run(() => this.db().ipoSeriesStock.update({ where: { id }, data, include: { printer: { select: { name: true } } } }));
+    await this.audit(actorId, 'series.stock.update', id, `${row.ipo?.symbol} ${formatSeriesNo(num(row.fromNo), row.width)}–${formatSeriesNo(num(row.toNo), row.width)}`, {
+      printer: { from: row.printer?.name ?? null, to: out.printer?.name ?? null }, note: o.note !== undefined,
+    });
+    return this.stockOut(out);
   }
 
   async deleteStock(actorId: string | undefined, id: string) {
@@ -240,7 +358,7 @@ export class SeriesService {
     const allocs: any[] = await this.run(() => this.db().seriesAllocation.findMany({ where: { ipoId: row.ipoId } }));
     const held = allocs.filter((a) => blockHolds({ id: a.id, from: num(a.fromNo), to: num(a.toNo), status: a.status, returnedToPool: a.returnedToPool })
       && overlaps(r, { from: num(a.fromNo), to: num(a.toNo) }));
-    if (held.length) throw new ConflictException(`Numbers from this block have been given to brokers (${held.length} allocation${held.length === 1 ? '' : 's'}). Cancel and return those first.`);
+    if (held.length) throw new ConflictException(`Numbers from this block have been given out (${held.length} allocation${held.length === 1 ? '' : 's'}). Cancel and return those first.`);
     await this.run(() => this.db().ipoSeriesStock.delete({ where: { id } }));
     await this.audit(actorId, 'series.stock.delete', id, `${row.ipo?.symbol} ${formatSeriesNo(r.from, row.width)}–${formatSeriesNo(r.to, row.width)}`, {});
     return { ok: true };
@@ -311,8 +429,7 @@ export class SeriesService {
   async preview(a: AllocateInput) {
     this.checkLines(a.lines);
     const ipo = await this.ipoRow(a.ipoId);
-    const broker: any = await this.run(() => this.db().seriesBroker.findUnique({ where: { id: a.brokerId } }));
-    if (!broker) throw new NotFoundException('No such broker.');
+    const broker = await this.recipient(a);
     const [stock, allocs] = await this.run(() => Promise.all([
       this.db().ipoSeriesStock.findMany({ where: { ipoId: a.ipoId } }),
       this.db().seriesAllocation.findMany({ where: { ipoId: a.ipoId } }),
@@ -333,7 +450,7 @@ export class SeriesService {
     return {
       ok, lines,
       standardSubject: standardSubject(ipo, total),
-      broker: { name: broker.name, emails: broker.emails, defaultCc: broker.defaultCc },
+      broker: { name: broker.name, emails: broker.emails, defaultCc: broker.defaultCc || null, type: broker.type },
       email: mail ? { subject: mail.subject, html: mail.html } : undefined,
     };
   }
@@ -348,9 +465,8 @@ export class SeriesService {
   async allocate(actorId: string | undefined, a: AllocateInput) {
     this.checkLines(a.lines);
     const ipo = await this.ipoRow(a.ipoId);
-    const broker: any = await this.run(() => this.db().seriesBroker.findUnique({ where: { id: a.brokerId } }));
-    if (!broker) throw new NotFoundException('No such broker.');
-    if (!broker.active) throw new BadRequestException(`${broker.name} is marked inactive. Make the broker active first.`);
+    const broker = await this.recipient(a);
+    if (!broker.active) throw new BadRequestException(broker.type === 'broker' ? `${broker.name} is marked inactive. Make the broker active first.` : `${broker.name} is not an active partner.`);
     const to = emailList(a.to ?? broker.emails);
     const cc = emailList(a.cc ?? '');
     const replyTo = emailList(a.replyTo ?? '');
@@ -380,7 +496,8 @@ export class SeriesService {
       for (const p of plan) {
         out.push(await tx.seriesAllocation.create({
           data: {
-            ipoId: a.ipoId, brokerId: a.brokerId, member: p.line.member, kind: p.line.kind,
+            ipoId: a.ipoId, brokerId: broker.type === 'broker' ? broker.id : null, tenantId: broker.type === 'partner' ? broker.id : null,
+            member: p.line.member, kind: p.line.kind,
             fromNo: BigInt(p.block!.from), toNo: BigInt(p.block!.to), width: p.width, count: p.line.count,
             batchId, subject: clean(a.subject) || null,
             toEmails: to, ccEmails: cc || null, replyTo: replyTo || null, note: clean(a.note) || null,
@@ -392,6 +509,7 @@ export class SeriesService {
     }, { timeout: 20_000 }));
 
     await this.audit(actorId, 'series.allocate', batchId, `${ipo.symbol} → ${broker.name}`, {
+      recipient: { type: broker.type, id: broker.id },
       lines: rows.map((r) => ({ member: r.member, kind: r.kind, from: num(r.fromNo), to: num(r.toNo), count: r.count })),
     });
     if (a.send !== false) await this.sendBatch(batchId);
@@ -400,7 +518,7 @@ export class SeriesService {
 
   async getAllocation(id: string) {
     const a = await this.run(() => this.db().seriesAllocation.findUnique({
-      where: { id }, include: { broker: { select: { name: true } }, ipo: { select: { symbol: true, name: true } } },
+      where: { id }, include: ALLOC_INCLUDE,
     }));
     if (!a) throw new NotFoundException('No such allocation.');
     return this.allocOut(a);
@@ -413,20 +531,20 @@ export class SeriesService {
 
   async batchRows(key: string) {
     const rows: any[] = await this.run(() => this.db().seriesAllocation.findMany({
-      where: this.batchWhere(key), include: { broker: { select: { name: true } }, ipo: { select: { symbol: true, name: true } } },
+      where: this.batchWhere(key), include: ALLOC_INCLUDE,
     }));
     return this.ordered(rows).map((r) => this.allocOut(r));
   }
 
   /** Send (or resend) one email with every line of the batch still active; record the outcome on those rows. */
   private async sendBatch(key: string) {
-    const all: any[] = await this.run(() => this.db().seriesAllocation.findMany({ where: this.batchWhere(key), include: { broker: true } }));
+    const all: any[] = await this.run(() => this.db().seriesAllocation.findMany({ where: this.batchWhere(key), include: { broker: true, tenant: { select: { name: true } } } }));
     const rows = this.ordered(all.filter((r) => r.status !== 'cancelled'));
     if (!rows.length) throw new BadRequestException('Every line of this email was cancelled; there is nothing to send.');
     const first = rows[0];
     const ipo = await this.ipoRow(first.ipoId);
     const mail = seriesEmail({
-      brokerName: first.broker.name, contactPerson: first.broker.contactPerson, ipo: this.emailIpo(ipo), note: first.note, subject: first.subject,
+      brokerName: first.broker?.name ?? first.tenant?.name ?? '', contactPerson: first.broker?.contactPerson ?? null, ipo: this.emailIpo(ipo), note: first.note, subject: first.subject,
       blocks: rows.map((r) => ({ kind: r.kind, member: r.member, from: num(r.fromNo), to: num(r.toNo), width: r.width, count: r.count })),
     });
     const res = await this.email.send(
@@ -461,7 +579,7 @@ export class SeriesService {
   }
 
   async cancel(actorId: string | undefined, id: string, o: { reason?: string; returnToPool?: boolean }) {
-    const a: any = await this.run(() => this.db().seriesAllocation.findUnique({ where: { id }, include: { broker: { select: { name: true } }, ipo: { select: { symbol: true } } } }));
+    const a: any = await this.run(() => this.db().seriesAllocation.findUnique({ where: { id }, include: { broker: { select: { name: true } }, tenant: { select: { name: true } }, ipo: { select: { symbol: true } } } }));
     if (!a) throw new NotFoundException('No such allocation.');
     if (a.status === 'cancelled') throw new BadRequestException('This allocation is already cancelled.');
     const byName = await this.actorName(actorId);
@@ -469,32 +587,50 @@ export class SeriesService {
       where: { id },
       data: { status: 'cancelled', returnedToPool: !!o.returnToPool, cancelledAt: new Date(), cancelReason: clean(o.reason) || null, cancelledByName: byName },
     }));
-    await this.audit(actorId, 'series.cancel', id, `${a.ipo?.symbol} → ${a.broker?.name}`, { returnToPool: !!o.returnToPool, reason: clean(o.reason) || null });
+    await this.audit(actorId, 'series.cancel', id, `${a.ipo?.symbol} → ${a.broker?.name ?? a.tenant?.name}`, { returnToPool: !!o.returnToPool, reason: clean(o.reason) || null });
     return this.getAllocation(id);
   }
 
   /* ── records ─────────────────────────────────────────────────────────── */
 
-  async allocations(f: { ipoId?: string; brokerId?: string; take?: number }) {
+  /**
+   * The printer of each allocation, read from the block(s) its numbers came from
+   * at read time, so setting a printer on a block later shows on what was already given.
+   */
+  private async withPrinters<T extends { ipoId: string; member: string; kind: string; from: number; to: number }>(rows: T[]): Promise<(T & { printerName: string | null })[]> {
+    const ipoIds = [...new Set(rows.map((r) => r.ipoId))];
+    const stock: any[] = ipoIds.length
+      ? await this.run(() => this.db().ipoSeriesStock.findMany({ where: { ipoId: { in: ipoIds } }, include: { printer: { select: { name: true } } } }))
+      : [];
+    return rows.map((r) => {
+      const names = [...new Set(stock
+        .filter((s) => s.ipoId === r.ipoId && s.member === r.member && s.kind === r.kind && overlaps({ from: r.from, to: r.to }, { from: num(s.fromNo), to: num(s.toNo) }))
+        .map((s) => s.printer?.name).filter(Boolean))];
+      return { ...r, printerName: names.length ? names.join(', ') : null };
+    });
+  }
+
+  async allocations(f: { ipoId?: string; brokerId?: string; tenantId?: string; take?: number }) {
     const rows = await this.run(() => this.db().seriesAllocation.findMany({
-      where: { ...(f.ipoId ? { ipoId: f.ipoId } : {}), ...(f.brokerId ? { brokerId: f.brokerId } : {}) },
-      include: { broker: { select: { name: true } }, ipo: { select: { symbol: true, name: true } } },
+      where: { ...(f.ipoId ? { ipoId: f.ipoId } : {}), ...(f.brokerId ? { brokerId: f.brokerId } : {}), ...(f.tenantId ? { tenantId: f.tenantId } : {}) },
+      include: ALLOC_INCLUDE,
       orderBy: { createdAt: 'desc' },
       take: Math.min(Math.max(f.take ?? 500, 1), 5000),
     }));
-    return (rows as any[]).map((a) => this.allocOut(a));
+    return this.withPrinters((rows as any[]).map((a) => this.allocOut(a)));
   }
 
-  async allocationsCsv(f: { ipoId?: string; brokerId?: string }): Promise<string> {
+  async allocationsCsv(f: { ipoId?: string; brokerId?: string; tenantId?: string }): Promise<string> {
     const rows = await this.allocations({ ...f, take: 5000 });
     const esc = (v: unknown) => {
       const s = v === null || v === undefined ? '' : String(v);
       return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     };
     const ist = (d: any) => (d ? new Date(d).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : '');
-    const head = ['Date (IST)', 'IPO', 'Broker', 'Syndicate member', 'Type', 'From', 'To', 'Count', 'Status', 'Returned to pool', 'Email', 'Sent at (IST)', 'To', 'CC', 'Reply-To', 'Given by', 'Note', 'Cancel reason'];
+    const head = ['Date (IST)', 'IPO', 'Given to', 'Broker / partner', 'Partner code', 'Syndicate member', 'Type', 'Printer', 'From', 'To', 'Count', 'Status', 'Returned to pool', 'Email', 'Sent at (IST)', 'To', 'CC', 'Reply-To', 'Given by', 'Note', 'Cancel reason'];
     const lines = rows.map((r) => [
-      ist(r.createdAt), r.ipoSymbol, r.brokerName, r.member, isSeriesKind(r.kind) ? SERIES_KIND_LABEL[r.kind] : r.kind,
+      ist(r.createdAt), r.ipoSymbol, r.brokerName, r.recipientType === 'partner' ? 'Partner' : 'Broker', r.partnerCode ?? '', r.member,
+      isSeriesKind(r.kind) ? SERIES_KIND_LABEL[r.kind] : r.kind, r.printerName ?? '',
       formatSeriesNo(r.from, r.width), formatSeriesNo(r.to, r.width), r.count, r.status, r.returnedToPool ? 'yes' : '',
       r.emailStatus ?? '', ist(r.sentAt), r.toEmails, r.ccEmails ?? '', r.replyTo ?? '', r.createdByName ?? '', r.note ?? '', r.cancelReason ?? '',
     ].map(esc).join(','));
@@ -510,7 +646,7 @@ export class SeriesService {
     const ipo = await this.ipoRow(ipoId);
     const imports = await this.run(() => this.prisma.allotmentImport.count({ where: { ipoId } }));
     const allocs: any[] = await this.run(() => this.db().seriesAllocation.findMany({
-      where: { ipoId }, include: { broker: { select: { name: true } } }, orderBy: { fromNo: 'asc' },
+      where: { ipoId }, include: { broker: { select: { name: true } }, tenant: { select: { name: true, code: true } } }, orderBy: { fromNo: 'asc' },
     }));
     // Zero-padded form ("0000000048345307"), which the registrar writes for some
     // banks: read ONCE per IPO. The CTE is MATERIALIZED so Postgres finds the
@@ -554,7 +690,7 @@ export class SeriesService {
         used++; if (p.allotted) allotted++; if (p.rejected) rejected++;
       }
       out.push({
-        id: a.id, brokerName: a.broker?.name ?? null, member: a.member, kind: a.kind, status: a.status,
+        id: a.id, brokerName: a.broker?.name ?? a.tenant?.name ?? null, recipientType: a.tenantId ? 'partner' : 'broker', member: a.member, kind: a.kind, status: a.status,
         from, to, width: a.width, count: a.count, used, unused: Math.max(a.count - used, 0), allotted, rejected,
       });
     }
