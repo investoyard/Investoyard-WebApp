@@ -150,12 +150,17 @@ export function campaignTemplateChecks(stageKey: string, content: any, shared: R
       if (banned.length) errors.push(`${M} ${k} contains banned words: ${banned.join(', ')}.`);
     }
     if (!m.x_en) warnings.push(`${M} has no X version.`);
-    if (m.creative && typeof m.creative === 'object') {
-      const c = m.creative;
+    for (const ck of ['creative', 'creative_gu'] as const) {
+      const c = m[ck];
+      if (!c || typeof c !== 'object') continue;
+      const gu = ck === 'creative_gu';
+      const label = gu ? 'Gujarati image text' : 'image text';
       const all = [c.headline, c.subline, ...(Array.isArray(c.points) ? c.points : [])].filter(Boolean).join(' ');
-      if (mode === 'ghost' && GHOST_FORBIDDEN.test(all)) errors.push('Ghost image text names Investoyard.');
-      const banned = words(fillCampaignSample(all, shared), shared.banned_en);
-      if (banned.length) errors.push(`${M} image text contains banned words: ${banned.join(', ')}.`);
+      if (mode === 'ghost' && GHOST_FORBIDDEN.test(all)) errors.push(`Ghost ${label} names Investoyard.`);
+      const unknown = [...all.matchAll(/\{([a-z0-9_]+)\}/g)].map((r) => r[1]).filter((p) => !known.has(p));
+      if (unknown.length) errors.push(`${M} ${label} uses unknown placeholders: ${[...new Set(unknown)].join(', ')}.`);
+      const banned = words(fillCampaignSample(all, shared), gu ? shared.banned_gu : shared.banned_en);
+      if (banned.length) errors.push(`${M} ${label} contains banned words: ${banned.join(', ')}.`);
     }
   }
   if (!content.brand && !content.ghost) errors.push('The template has neither Brand nor Ghost text.');

@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { createHash } from 'crypto';
 import {
-  CAMPAIGN_LIVE_KEYS, campaignSettingsProblems, campaignSlots, campaignTargets, campaignValues, fillCampaignText,
+  CAMPAIGN_LIVE_KEYS, campaignDate, campaignSettingsProblems, campaignSlots, campaignTargets, campaignValues, fillCampaignText,
   htmlListItems, htmlText, mergeCampaignSettings, suggestHighlights,
   type CampaignContent, type CampaignIpoFacts, type CampaignSettings,
 } from '@investoyard/shared-types';
@@ -172,6 +172,17 @@ export class CampaignBuildService implements OnModuleInit, OnModuleDestroy {
         }
         for (const tg of targets) {
           const filled = fillCampaignText(t.content[mode][tg.format], values, shared);
+          // The image text: Gujarati lines when the template has them, otherwise English.
+          const cr = (tg.lang === 'gu' && t.content[mode].creative_gu) ? t.content[mode].creative_gu : t.content[mode].creative;
+          const fillLine = (x: unknown) => fillCampaignText(String(x ?? ''), values, shared);
+          const creative = cr ? (() => {
+            const parts = [cr.headline, cr.subline, ...(Array.isArray(cr.points) ? cr.points : [])].map(fillLine);
+            return {
+              headline: parts[0].text, subline: parts[1].text, points: parts.slice(2).map((p) => p.text).filter(Boolean),
+              dateText: campaignDate(slot.date), footer: String((shared as any)[mode === 'ghost' ? 'footer_ghost' : 'footer_brand'] ?? ''),
+              missing: [...new Set(parts.flatMap((p) => p.missing))],
+            };
+          })() : null;
           const dataMissing = filled.missing.filter((k) => !CAMPAIGN_LIVE_KEYS.has(k));
           const liveMissing = filled.missing.filter((k) => CAMPAIGN_LIVE_KEYS.has(k));
           const status = dataMissing.length ? 'needs_data'
@@ -180,7 +191,7 @@ export class CampaignBuildService implements OnModuleInit, OnModuleDestroy {
                 : 'scheduled';
           // Ghost posts go 15 minutes after their Brand post
           const due = mode === 'ghost' ? new Date(dueAt.getTime() + 15 * 60_000) : dueAt;
-          posts.push({ slot, mode, platform: tg.platform, lang: tg.lang, dueAt: due, templateId: t.id, text: filled.text, status, missing: filled.missing, kind: slot.kind, templateApproved: t.status === 'approved' });
+          posts.push({ slot, mode, platform: tg.platform, lang: tg.lang, dueAt: due, templateId: t.id, text: filled.text, status, missing: filled.missing, kind: slot.kind, templateApproved: t.status === 'approved', creative });
         }
       }
     }
@@ -212,7 +223,7 @@ export class CampaignBuildService implements OnModuleInit, OnModuleDestroy {
         const data = {
           stageKey: p.slot.stageKey, dayNo: p.slot.dayNo ?? null, dueAt: p.dueAt, kind: p.kind,
           templateId: p.templateId,
-          data: { label: p.slot.label, postType: p.slot.postType, missing: p.missing } as any,
+          data: { label: p.slot.label, postType: p.slot.postType, missing: p.missing, creative: p.creative ?? null } as any,
         };
         if (!e) {
           await tx.campaignPost.create({
@@ -308,18 +319,76 @@ export class CampaignBuildService implements OnModuleInit, OnModuleDestroy {
       planKey: ipo.type === 'sme' ? 'silver' : 'gold',
       content: { highlights: suggestHighlights(facts), highlightsGu: [], brandLink: '' } as CampaignContent,
     };
-    if (!c) return { ipo: { id: ipo.id, symbol: ipo.symbol, name: ipo.name, type: ipo.type, hidden: ipo.hidden }, facts, plans, campaign: null, suggestion, demand, posts: [], skipped: [], bidDays: [] };
+    if (!c) return { ipo: { id: ipo.id, symbol: ipo.symbol, name: ipo.name, type: ipo.type, hidden: ipo.hidden, logoUrl: ipo.logoUrl ?? null }, facts, plans, campaign: null, suggestion, demand, posts: [], skipped: [], bidDays: [] };
     const inp = await this.inputs(c.id);
     const plan = this.desired(inp!);
     const posts: any[] = await this.run(() => this.db().campaignPost.findMany({
       where: { campaignId: c.id }, orderBy: [{ dueAt: 'asc' }, { mode: 'asc' }, { platform: 'asc' }, { lang: 'asc' }],
-      select: { id: true, slotKey: true, stageKey: true, dayNo: true, dueAt: true, mode: true, platform: true, lang: true, kind: true, templateId: true, text: true, status: true, edited: true, data: true, checks: true, postedAt: true, postedByName: true },
+      select: { id: true, slotKey: true, stageKey: true, dayNo: true, dueAt: true, mode: true, platform: true, lang: true, kind: true, templateId: true, text: true, imageUrl: true, imageSource: true, status: true, edited: true, data: true, checks: true, postedAt: true, postedByName: true },
     }));
     return {
-      ipo: { id: ipo.id, symbol: ipo.symbol, name: ipo.name, type: ipo.type, hidden: ipo.hidden },
+      ipo: { id: ipo.id, symbol: ipo.symbol, name: ipo.name, type: ipo.type, hidden: ipo.hidden, logoUrl: ipo.logoUrl ?? null },
       facts, plans, campaign: c, suggestion, demand, posts, skipped: plan.skipped, bidDays: plan.bidDays,
       stale: (c.builtFrom as any)?.hash !== inp!.hash,
     };
+  }
+
+  /**
+   * Attach an image to a group of posts of one campaign (the same slot, mode,
+   * language and size share one image). A drawn image records the spec it was
+   * drawn from, so the page can redraw it when the text changes; an uploaded
+   * one is never replaced automatically, and the drawn one is kept to switch
+   * back to. Posted posts are left alone.
+   */
+  async setImage(actorId: string | undefined, input: { campaignId: string; postIds: string[]; url: string; source: 'generated' | 'uploaded'; spec?: string }) {
+    const ids = [...new Set(input.postIds)].slice(0, 50);
+    if (!ids.length) throw new BadRequestException('No posts chosen.');
+    const posts: any[] = await this.run(() => this.db().campaignPost.findMany({ where: { id: { in: ids }, campaignId: input.campaignId } }));
+    if (posts.length !== ids.length) throw new BadRequestException('Those posts are not all in this campaign.');
+    const by = await this.nameOf(actorId);
+    let changed = 0;
+    for (const p of posts) {
+      if (DONE.has(p.status)) continue;
+      const checks = { ...(p.checks ?? {}) } as any;
+      if (input.source === 'generated') {
+        if (p.imageSource === 'uploaded') { checks.generatedImage = input.url; checks.generatedSpec = input.spec ?? null; }
+        else { checks.generatedImage = input.url; checks.imageSpec = input.spec ?? null; }
+      } else {
+        checks.imageUploadedBy = by; checks.imageUploadedAt = new Date().toISOString(); checks.uploadSpec = checks.imageSpec ?? null;
+      }
+      const keepUploaded = input.source === 'generated' && p.imageSource === 'uploaded';
+      await this.run(() => this.db().campaignPost.update({
+        where: { id: p.id },
+        data: keepUploaded ? { checks } : { imageUrl: input.url, imageSource: input.source, checks },
+      }));
+      changed++;
+    }
+    if (input.source === 'uploaded') {
+      await this.run(() => this.db().campaignLog.create({
+        data: { campaignId: input.campaignId, postId: ids[0], action: 'image.upload', actorId: actorId ?? null, actorName: by, detail: { posts: ids.length } as any },
+      })).catch(() => { /* best effort */ });
+    }
+    return { changed };
+  }
+
+  /** Go back to the drawn image on posts that carry an uploaded one. */
+  async revertImage(actorId: string | undefined, input: { campaignId: string; postIds: string[] }) {
+    const posts: any[] = await this.run(() => this.db().campaignPost.findMany({ where: { id: { in: input.postIds.slice(0, 50) }, campaignId: input.campaignId } }));
+    let changed = 0;
+    for (const p of posts) {
+      if (DONE.has(p.status) || p.imageSource !== 'uploaded') continue;
+      const c = { ...(p.checks ?? {}) } as any;
+      const url = c.generatedImage ?? null;
+      delete c.imageUploadedBy; delete c.imageUploadedAt; delete c.uploadSpec;
+      if (c.generatedSpec !== undefined) { c.imageSpec = c.generatedSpec; delete c.generatedSpec; }
+      await this.run(() => this.db().campaignPost.update({ where: { id: p.id }, data: { imageUrl: url, imageSource: url ? 'generated' : null, checks: c } }));
+      changed++;
+    }
+    const by = await this.nameOf(actorId);
+    await this.run(() => this.db().campaignLog.create({
+      data: { campaignId: input.campaignId, action: 'image.revert', actorId: actorId ?? null, actorName: by, detail: { posts: changed } as any },
+    })).catch(() => { /* best effort */ });
+    return { changed };
   }
 
   /** Create or update an IPO's campaign, then rebuild its posts. */

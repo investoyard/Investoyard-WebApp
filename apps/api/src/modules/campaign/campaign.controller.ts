@@ -1,4 +1,9 @@
-import { Body, Controller, Get, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Post, Query, Req, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { diskStorage } from 'multer';
+import { randomUUID } from 'crypto';
+import { extname } from 'path';
+import { UPLOAD_DIR } from '../upload/upload.module';
 import { ArrayMaxSize, IsArray, IsBoolean, IsObject, IsOptional, IsString, MaxLength } from 'class-validator';
 import { JwtAuthGuard } from '../../common/jwt-auth.guard';
 import { PermissionsGuard } from '../../common/permissions.guard';
@@ -68,6 +73,40 @@ export class CampaignController {
   @Post('save')
   @RequirePermissions('campaign.prepare')
   save(@Req() req: any, @Body() dto: CampaignSaveDto) { return this.build.save(req.user?.sub, dto as any); }
+
+  /**
+   * A post image, drawn in the browser or uploaded by staff, multipart 'file'
+   * plus campaignId, postIds (comma-separated), source and spec. PNG, JPG or
+   * WEBP only — never SVG, which can carry script — up to 4 MB.
+   */
+  @Post('images')
+  @RequirePermissions('campaign.prepare')
+  @UseInterceptors(FileInterceptor('file', {
+    storage: diskStorage({
+      destination: UPLOAD_DIR,
+      filename: (_req: any, file: any, cb: any) => cb(null, `campaign-${randomUUID()}${extname(file.originalname).toLowerCase() || '.png'}`),
+    }),
+    limits: { fileSize: 4 * 1024 * 1024 },
+    fileFilter: (_req: any, file: any, cb: any) => ['.png', '.jpg', '.jpeg', '.webp'].includes(extname(file.originalname).toLowerCase())
+      ? cb(null, true) : cb(new BadRequestException('Only PNG, JPG or WEBP images are allowed.'), false),
+  }))
+  images(@Req() req: any, @UploadedFile() file: any, @Body() body: any) {
+    if (!file) throw new BadRequestException('No image received.');
+    const proto = req.headers['x-forwarded-proto'] || req.protocol || 'https';
+    const host = req.headers['x-forwarded-host'] || req.headers.host;
+    const base = process.env.UPLOADS_BASE_URL || `${proto}://${host}`;
+    const source = body?.source === 'uploaded' ? 'uploaded' : 'generated';
+    return this.build.setImage(req.user?.sub, {
+      campaignId: String(body?.campaignId ?? ''), postIds: String(body?.postIds ?? '').split(',').map((x) => x.trim()).filter(Boolean),
+      url: `${base}/api/uploads/${file.filename}`, source, spec: body?.spec ? String(body.spec).slice(0, 80) : undefined,
+    });
+  }
+
+  @Post('images/revert')
+  @RequirePermissions('campaign.prepare')
+  revertImage(@Req() req: any, @Body() body: { campaignId?: string; postIds?: string[] }) {
+    return this.build.revertImage(req.user?.sub, { campaignId: String(body?.campaignId ?? ''), postIds: Array.isArray(body?.postIds) ? body!.postIds!.map(String) : [] });
+  }
 
   @Post('rebuild')
   @RequirePermissions('campaign.prepare')

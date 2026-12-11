@@ -8458,3 +8458,11 @@ a.db-ipo:hover { color: var(--brand); text-decoration: underline; }
 .cmp-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 13px; padding-top: 0; }
 .cmp-cal .cmp-dayrow td { background: var(--bg-2); font-weight: 700; font-size: 12.5px; padding-top: 7px; padding-bottom: 7px; }
 .cmp-planopt { position: relative; }
+.cmp-imgbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; padding-top: 0; font-size: 13.5px; }
+.cmp-imgs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; margin-bottom: 14px; }
+.cmp-img { margin: 0; border: 1px solid var(--border); border-radius: var(--r); overflow: hidden; background: var(--bg-2); }
+.cmp-img img { display: block; width: 100%; height: auto; }
+.cmp-img-none { aspect-ratio: 1 / 1; display: grid; place-items: center; color: var(--text-muted); font-size: 13px; padding: 12px; text-align: center; }
+.cmp-img.wide .cmp-img-none { aspect-ratio: 16 / 9; }
+.cmp-img figcaption { display: grid; gap: 6px; padding: 8px 10px; font-size: 12.5px; background: var(--surface); }
+.cmp-img-act { display: flex; flex-wrap: wrap; gap: 4px; }

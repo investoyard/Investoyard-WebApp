@@ -2192,11 +2192,13 @@ export interface CampaignListRow {
 export interface CampaignPostRow {
   id: string; slotKey: string; stageKey: string; dayNo: number | null; dueAt: string; mode: 'brand' | 'ghost';
   platform: string; lang: string; kind: string; templateId: string | null; text: string; status: string; edited: boolean;
-  data: { label?: string; postType?: string; missing?: string[] } | null; checks: Record<string, unknown> | null;
+  imageUrl: string | null; imageSource: 'generated' | 'uploaded' | null;
+  data: { label?: string; postType?: string; missing?: string[]; creative?: { headline: string; subline: string; points: string[]; dateText: string; footer: string; missing: string[] } | null } | null;
+  checks: Record<string, any> | null;
   postedAt: string | null; postedByName: string | null;
 }
 export interface CampaignDetail {
-  ipo: { id: string; symbol: string; name: string; type: string; hidden: boolean };
+  ipo: { id: string; symbol: string; name: string; type: string; hidden: boolean; logoUrl: string | null };
   facts: import('@investoyard/shared-types').CampaignIpoFacts;
   plans: CampaignPlanRow[];
   campaign: { id: string; enabled: boolean; planKey: string; overrides: Record<string, unknown> | null; content: import('@investoyard/shared-types').CampaignContent | null; builtAt: string | null; updatedByName: string | null; updatedAt: string } | null;
@@ -2213,3 +2215,18 @@ export const saveCampaign = (b: { ipoId: string; enabled: boolean; planKey: stri
   postJ<{ campaign: unknown; counts: { created: number; updated: number; cancelled: number; unchanged: number } }>('/admin/campaigns/save', b);
 export const rebuildCampaign = (campaignId: string) =>
   postJ<{ created: number; updated: number; cancelled: number; unchanged: number }>('/admin/campaigns/rebuild', { campaignId });
+
+/** A post image (drawn in the browser, or uploaded by staff) for a group of posts of one campaign. */
+export async function uploadCampaignImage(b: { campaignId: string; postIds: string[]; file: Blob; filename: string; source: 'generated' | 'uploaded'; spec?: string }) {
+  const fd = new FormData();
+  fd.append('file', b.file, b.filename);
+  fd.append('campaignId', b.campaignId);
+  fd.append('postIds', b.postIds.join(','));
+  fd.append('source', b.source);
+  if (b.spec) fd.append('spec', b.spec);
+  const res = await fetch(`${API}/admin/campaigns/images`, { method: 'POST', headers: { Authorization: `Bearer ${getOperatorToken()}` }, body: fd });
+  if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.message || 'Image upload failed'); }
+  return (await res.json()) as { changed: number };
+}
+export const revertCampaignImage = (campaignId: string, postIds: string[]) =>
+  postJ<{ changed: number }>('/admin/campaigns/images/revert', { campaignId, postIds });

@@ -340,6 +340,12 @@ function TemplateModal({ id, canEdit, meId, push, onClose, onChanged }: {
           {CAMPAIGN_FORMATS.filter((f) => m[f.key]).map((f) => (
             <TextBlock key={f.key} label={f.label} sub={f.usedFor} text={m[f.key]} x={f.key === 'x_en'} shared={t.shared} sample={sample} />
           ))}
+          {m.creative_gu?.headline && (
+            <div className="cmp-text">
+              <div className="cmp-text-head"><b>Gujarati image text</b></div>
+              <pre>{[m.creative_gu.headline, m.creative_gu.subline, ...(m.creative_gu.points ?? []).filter(Boolean).map((p: string) => `• ${p}`)].map((x) => (sample ? fillCampaignSample(x, t.shared) : x)).join('\n')}</pre>
+            </div>
+          )}
           {m.creative && (
             <div className="cmp-text">
               <div className="cmp-text-head"><b>Image text</b></div>
@@ -392,7 +398,7 @@ function TemplateEditModal({ t, onClose, onSaved }: { t: CampaignTemplateDetail;
   const sharedForFill = shared ? content : t.shared;
   const checks = campaignTemplateChecks(t.stageKey, content, sharedForFill as Record<string, unknown>);
   const setText = (k: string, v: string) => setContent((c) => ({ ...c, [mode]: { ...(c[mode] ?? {}), [k]: v } }));
-  const setCreative = (k: string, v: unknown) => setContent((c) => ({ ...c, [mode]: { ...(c[mode] ?? {}), creative: { ...(c[mode]?.creative ?? {}), [k]: v } } }));
+  const setCreative = (k: string, v: unknown, key: 'creative' | 'creative_gu' = 'creative') => setContent((c) => ({ ...c, [mode]: { ...(c[mode] ?? {}), [key]: { ...(c[mode]?.[key] ?? {}), [k]: v } } }));
   const save = async () => {
     setBusy(true); setErr(null);
     try { onSaved(await api.saveCampaignTemplate({ baseId: t.id, name, content, notes })); }
@@ -443,6 +449,20 @@ function TemplateEditModal({ t, onClose, onSaved }: { t: CampaignTemplateDetail;
                 </div>
               ))}
             </div>
+          )}
+          {m.creative && (
+            <>
+              <p className="cmp-muted cmp-small">Gujarati image text (optional). When filled, the Gujarati posts get their own image; when empty they use the English image.</p>
+              <div className="cmp-grid">
+                <div className="field"><label>Gujarati image headline</label><input className="input" value={m.creative_gu?.headline ?? ''} onChange={(e) => setCreative('headline', e.target.value, 'creative_gu')} /></div>
+                <div className="field"><label>Gujarati image sub-line</label><input className="input" value={m.creative_gu?.subline ?? ''} onChange={(e) => setCreative('subline', e.target.value, 'creative_gu')} /></div>
+                {[0, 1, 2].map((i) => (
+                  <div key={i} className="field"><label>Gujarati image point {i + 1}</label>
+                    <input className="input" value={m.creative_gu?.points?.[i] ?? ''} onChange={(e) => { const p = [...(m.creative_gu?.points ?? ['', '', ''])]; p[i] = e.target.value; setCreative('points', p, 'creative_gu'); }} />
+                  </div>
+                ))}
+              </div>
+            </>
           )}
           <p className="cmp-muted cmp-small">Placeholders in curly brackets are filled from each IPO. Known: {Object.keys(CAMPAIGN_PLACEHOLDERS).length} IPO fields plus the shared lines (risk_en, brand_disclaimer, brand_cta…).</p>
         </>

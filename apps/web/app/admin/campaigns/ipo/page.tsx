@@ -23,6 +23,31 @@ import { Toasts, useToast } from '@/components/ui/Toast';
 import { CampaignSettingsEditor } from '@/components/admin/CampaignSettingsEditor';
 import * as api from '@/lib/tenants-admin';
 import type { CampaignDetail, CampaignPostRow } from '@/lib/tenants-admin';
+import { creativeKey, creativeSize, drawCreative, type CreativeSpec } from '@/lib/campaignCreative';
+
+/** Posts that need an image drawn now: a still-image platform, image text with
+ *  nothing missing, not live (figures come at post time), not finished. */
+const IMAGE_SKIP = new Set(['cancelled', 'past', 'posted', 'exported', 'needs_data', 'needs_template']);
+interface ImageGroup { key: string; spec: CreativeSpec; specKey: string; posts: CampaignPostRow[]; need: boolean; uploaded: boolean; url: string | null }
+function imageGroups(posts: CampaignPostRow[], logoUrl: string | null): ImageGroup[] {
+  const m = new Map<string, ImageGroup>();
+  for (const p of posts) {
+    const size = creativeSize(p.platform);
+    const c = p.data?.creative;
+    if (!size || !c || c.missing?.length || p.kind === 'live' || IMAGE_SKIP.has(p.status)) continue;
+    const spec: CreativeSpec = { mode: p.mode, size, lang: p.lang, headline: c.headline, subline: c.subline, points: c.points, dateText: c.dateText, footer: c.footer, logoUrl };
+    const key = `${p.slotKey}|${p.mode}|${p.lang}|${size}`;
+    const g = m.get(key) ?? { key, spec, specKey: creativeKey(spec), posts: [], need: false, uploaded: false, url: null };
+    g.posts.push(p);
+    if (p.imageSource === 'uploaded') { g.uploaded = true; g.url = p.imageUrl; }
+    else {
+      if (!g.url) g.url = p.imageUrl;
+      if (!p.imageUrl || p.checks?.imageSpec !== g.specKey) g.need = true;
+    }
+    m.set(key, g);
+  }
+  return [...m.values()];
+}
 
 const STATUS: Record<string, [string, string]> = {
   scheduled: ['ok', 'Ready'],
@@ -222,6 +247,40 @@ function CampaignForm({ d, canEdit, push, reload }: { d: CampaignDetail; canEdit
   );
 }
 
+function ImagesBar({ d, canEdit, push, reload }: { d: CampaignDetail; canEdit: boolean; push: (t: string, tone?: 'ok' | 'err') => void; reload: () => void }) {
+  const groups = useMemo(() => imageGroups(d.posts, d.ipo.logoUrl), [d.posts, d.ipo.logoUrl]);
+  const todo = groups.filter((g) => g.need && !g.uploaded);
+  const [progress, setProgress] = useState<string | null>(null);
+  const [auto, setAuto] = useState(false);
+  const draw = useCallback(async () => {
+    if (!d.campaign || !todo.length) return;
+    let done = 0;
+    try {
+      for (const g of todo) {
+        setProgress(`Drawing images ${done + 1} of ${todo.length}…`);
+        const blob = await drawCreative(g.spec);
+        await api.uploadCampaignImage({ campaignId: d.campaign.id, postIds: g.posts.map((p) => p.id), file: blob, filename: 'post.jpg', source: 'generated', spec: g.specKey });
+        done++;
+      }
+      push(`${done} image${done === 1 ? '' : 's'} drawn.`, 'ok');
+    } catch (e: any) { push(`Images stopped after ${done}: ${e.message}`, 'err'); }
+    finally { setProgress(null); reload(); }
+  }, [d.campaign, todo, push, reload]);
+  // Draw automatically once when someone who can prepare posts opens the page.
+  useEffect(() => {
+    if (canEdit && !auto && todo.length && d.campaign?.enabled) { setAuto(true); void draw(); }
+  }, [canEdit, auto, todo.length, d.campaign?.enabled, draw]);
+  if (!groups.length) return null;
+  const uploaded = groups.filter((g) => g.uploaded).length;
+  return (
+    <div className="card-pad cmp-imgbar">
+      <span><b>Images</b> · {groups.length - todo.length} of {groups.length} drawn{uploaded ? ` · ${uploaded} replaced by an upload` : ''}</span>
+      {progress ? <span className="cmp-muted">{progress}</span>
+        : todo.length > 0 && canEdit && <button className="btn btn-secondary btn-sm" onClick={draw}>Draw {todo.length} now</button>}
+    </div>
+  );
+}
+
 function Calendar({ d, canEdit, push, reload }: { d: CampaignDetail; canEdit: boolean; push: (t: string, tone?: 'ok' | 'err') => void; reload: () => void }) {
   const [showCancelled, setShowCancelled] = useState(false);
   const [open, setOpen] = useState<CampaignPostRow[] | null>(null);
@@ -269,6 +328,7 @@ function Calendar({ d, canEdit, push, reload }: { d: CampaignDetail; canEdit: bo
         <div className="card-pad cmp-legend">
           {Object.entries(counts).map(([s, n]) => <span key={s}>{chip(s)} {n}</span>)}
         </div>
+        <ImagesBar d={d} canEdit={canEdit} push={push} reload={reload} />
         {!d.campaign?.enabled && <div className="card-pad"><div className="banner info"><span>The campaign is off, so it has no posts. Switch it on and save.</span></div></div>}
         <div style={{ overflowX: 'auto' }}>
           <table className="table cmp-cal">
@@ -296,16 +356,71 @@ function Calendar({ d, canEdit, push, reload }: { d: CampaignDetail; canEdit: bo
           </table>
         </div>
       </div>
-      {open && <PreviewModal posts={open} onClose={() => setOpen(null)} push={push} />}
+      {open && <PreviewModal posts={open} d={d} canEdit={canEdit} onClose={() => setOpen(null)} push={push} reload={() => { setOpen(null); reload(); }} />}
     </>
   );
 }
 
-function PreviewModal({ posts, onClose, push }: { posts: CampaignPostRow[]; onClose: () => void; push: (t: string, tone?: 'ok' | 'err') => void }) {
+function PreviewModal({ posts, d, canEdit, onClose, push, reload }: {
+  posts: CampaignPostRow[]; d: CampaignDetail; canEdit: boolean; onClose: () => void; push: (t: string, tone?: 'ok' | 'err') => void; reload: () => void;
+}) {
   const p0 = posts[0];
+  const [busy, setBusy] = useState<string | null>(null);
   const copy = async (t: string) => { try { await navigator.clipboard.writeText(t); push('Copied.', 'ok'); } catch { push('Could not copy.', 'err'); } };
+  // posts sharing one image: same language and size
+  const imgs = new Map<string, CampaignPostRow[]>();
+  for (const p of posts) {
+    const size = creativeSize(p.platform);
+    if (!size) continue;
+    const k = `${p.lang}|${size}`;
+    imgs.set(k, [...(imgs.get(k) ?? []), p]);
+  }
+  const upload = async (list: CampaignPostRow[], file: File | undefined) => {
+    if (!file || !d.campaign) return;
+    if (!/\.(png|jpe?g|webp)$/i.test(file.name)) { push('Use a PNG, JPG or WEBP image.', 'err'); return; }
+    setBusy(list[0].id);
+    try { await api.uploadCampaignImage({ campaignId: d.campaign.id, postIds: list.map((p) => p.id), file, filename: file.name, source: 'uploaded' }); push('Image replaced. A second person approves posts with an uploaded image.', 'ok'); reload(); }
+    catch (e: any) { push(e.message, 'err'); }
+    finally { setBusy(null); }
+  };
+  const revert = async (list: CampaignPostRow[]) => {
+    if (!d.campaign) return;
+    setBusy(list[0].id);
+    try { await api.revertCampaignImage(d.campaign.id, list.map((p) => p.id)); push('Back to the drawn image.', 'ok'); reload(); }
+    catch (e: any) { push(e.message, 'err'); }
+    finally { setBusy(null); }
+  };
   return (
-    <Modal title={p0.data?.label ?? p0.stageKey} sub={`${new Date(p0.dueAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' })} IST · ${p0.mode === 'ghost' ? 'Ghost' : 'Brand'}`} onClose={onClose} width={860}>
+    <Modal title={p0.data?.label ?? p0.stageKey} sub={`${new Date(p0.dueAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' })} IST · ${p0.mode === 'ghost' ? 'Ghost' : 'Brand'}`} onClose={onClose} width={900}>
+      {imgs.size > 0 && (
+        <div className="cmp-imgs">
+          {[...imgs.entries()].map(([k, list]) => {
+            const [lang, size] = k.split('|');
+            const img = list.find((p) => p.imageUrl);
+            const uploaded = list.some((p) => p.imageSource === 'uploaded');
+            return (
+              <figure key={k} className={`cmp-img ${size}`}>
+                {img?.imageUrl
+                  ? <img src={img.imageUrl} alt={`Image for ${list.map((p) => platLabel(p.platform)).join(', ')}`} />
+                  : <div className="cmp-img-none">{p0.kind === 'live' ? 'Drawn when the live figures are in' : 'Not drawn yet'}</div>}
+                <figcaption>
+                  <span>{size === 'square' ? 'Square' : 'Wide'} · {CAMPAIGN_LANG_LABEL[lang as 'en' | 'gu'] ?? lang} · {list.map((p) => platLabel(p.platform)).join(', ')}{uploaded && <b> · uploaded</b>}</span>
+                  {canEdit && (
+                    <span className="cmp-img-act">
+                      {img?.imageUrl && <a className="btn btn-ghost btn-sm" href={img.imageUrl} download target="_blank" rel="noreferrer">Download</a>}
+                      <label className="btn btn-ghost btn-sm">
+                        {busy === list[0].id ? 'Uploading…' : 'Upload replacement'}
+                        <input type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={(e) => upload(list, e.target.files?.[0])} />
+                      </label>
+                      {uploaded && <button className="btn btn-ghost btn-sm" onClick={() => revert(list)} disabled={!!busy}>Use the drawn image</button>}
+                    </span>
+                  )}
+                </figcaption>
+              </figure>
+            );
+          })}
+        </div>
+      )}
       {posts.map((p) => (
         <div key={p.id} className="cmp-text">
           <div className="cmp-text-head cmp-row cmp-between">
