@@ -49,6 +49,20 @@ export class CampaignSaveDto {
   @IsOptional() @IsObject() content?: Record<string, unknown>;
 }
 
+export class CampaignPostEditDto {
+  @IsString() @MaxLength(60) postId!: string;
+  @IsString() @MaxLength(5000) text!: string;
+}
+
+export class CampaignPostRefDto {
+  @IsString() @MaxLength(60) postId!: string;
+}
+
+export class CampaignPostDecideDto {
+  @IsArray() @ArrayMaxSize(50) @IsString({ each: true }) postIds!: string[];
+  @IsOptional() @IsString() @MaxLength(2000) note?: string;
+}
+
 /**
  * IPO Campaign Module (2026-12-11). Investoyard's own team only: every route
  * needs scope "all" (SuperadminGuard) plus its campaign permission, so a
@@ -56,6 +70,7 @@ export class CampaignSaveDto {
  *   campaign.view       read
  *   campaign.prepare    set up an IPO's campaign, rebuild its posts
  *   campaign.templates  edit plans and templates
+ *   campaign.approve    approve or reject posts a colleague edited
  */
 @Controller('admin/campaigns')
 @UseGuards(JwtAuthGuard, PermissionsGuard, SuperadminGuard)
@@ -107,6 +122,26 @@ export class CampaignController {
   revertImage(@Req() req: any, @Body() body: { campaignId?: string; postIds?: string[] }) {
     return this.build.revertImage(req.user?.sub, { campaignId: String(body?.campaignId ?? ''), postIds: Array.isArray(body?.postIds) ? body!.postIds!.map(String) : [] });
   }
+
+  @Post('posts/edit')
+  @RequirePermissions('campaign.prepare')
+  editPost(@Req() req: any, @Body() dto: CampaignPostEditDto) { return this.build.editPost(req.user?.sub, dto); }
+
+  @Post('posts/undo-edit')
+  @RequirePermissions('campaign.prepare')
+  undoEdit(@Req() req: any, @Body() dto: CampaignPostRefDto) { return this.build.undoEdit(req.user?.sub, dto); }
+
+  @Post('posts/approve')
+  @RequirePermissions('campaign.approve')
+  approvePosts(@Req() req: any, @Body() dto: CampaignPostDecideDto) { return this.build.decidePosts(req.user?.sub, { ...dto, decision: 'approved' }); }
+
+  @Post('posts/reject')
+  @RequirePermissions('campaign.approve')
+  rejectPosts(@Req() req: any, @Body() dto: CampaignPostDecideDto) { return this.build.decidePosts(req.user?.sub, { ...dto, decision: 'rejected' }); }
+
+  @Get('approvals')
+  @RequirePermissions('campaign.view')
+  approvals() { return this.build.approvals(); }
 
   @Post('rebuild')
   @RequirePermissions('campaign.prepare')

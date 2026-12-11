@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { createHash } from 'crypto';
 import {
-  CAMPAIGN_LIVE_KEYS, campaignDate, campaignSettingsProblems, campaignSlots, campaignTargets, campaignValues, fillCampaignText,
+  CAMPAIGN_LIVE_KEYS, campaignDate, campaignPostChecks, campaignPostStatus, campaignTextHash, campaignSettingsProblems, campaignSlots, campaignTargets, campaignValues, fillCampaignText,
   htmlListItems, htmlText, mergeCampaignSettings, suggestHighlights,
   type CampaignContent, type CampaignIpoFacts, type CampaignSettings,
 } from '@investoyard/shared-types';
@@ -167,7 +167,7 @@ export class CampaignBuildService implements OnModuleInit, OnModuleDestroy {
       for (const mode of modes) {
         const targets = t ? campaignTargets(settings, t.content?.[mode], timing.platforms) : [];
         if (!t) {
-          posts.push({ slot, mode, platform: settings.platforms[0] ?? 'instagram', lang: 'en', dueAt, templateId: null, text: '', status: 'needs_template', missing: [], kind: slot.kind });
+          posts.push({ slot, mode, platform: settings.platforms[0] ?? 'instagram', lang: 'en', dueAt, templateId: null, text: '', missing: [], dataMissing: [], liveMissing: [], kind: slot.kind, templateApproved: false });
           continue;
         }
         for (const tg of targets) {
@@ -185,17 +185,32 @@ export class CampaignBuildService implements OnModuleInit, OnModuleDestroy {
           })() : null;
           const dataMissing = filled.missing.filter((k) => !CAMPAIGN_LIVE_KEYS.has(k));
           const liveMissing = filled.missing.filter((k) => CAMPAIGN_LIVE_KEYS.has(k));
-          const status = dataMissing.length ? 'needs_data'
-            : t.status !== 'approved' ? 'waiting_template'
-              : liveMissing.length ? 'awaiting_figures'
-                : 'scheduled';
           // Ghost posts go 15 minutes after their Brand post
           const due = mode === 'ghost' ? new Date(dueAt.getTime() + 15 * 60_000) : dueAt;
-          posts.push({ slot, mode, platform: tg.platform, lang: tg.lang, dueAt: due, templateId: t.id, text: filled.text, status, missing: filled.missing, kind: slot.kind, templateApproved: t.status === 'approved', creative });
+          posts.push({ slot, mode, platform: tg.platform, lang: tg.lang, dueAt: due, templateId: t.id, text: filled.text, missing: filled.missing, dataMissing, liveMissing, kind: slot.kind, templateApproved: t.status === 'approved', creative });
         }
       }
     }
     return { posts, skipped: cal.skipped, bidDays: cal.bidDays };
+  }
+
+  /**
+   * A post's final text, check results and status, from what the calendar
+   * wants (p) and the stored row (e): an edited post keeps its own text, and
+   * its image, edit and approval state decide whether it needs approval.
+   */
+  private finalize(inp: any, p: any, e: any | null) {
+    const text: string = e?.edited ? e.text : p.text;
+    const results = p.templateId
+      ? campaignPostChecks({ text, platform: p.platform, lang: p.lang, mode: p.mode, shared: inp.shared ?? {}, ipoHidden: !!inp.ipo?.hidden, ignore: p.missing })
+      : { errors: [], warnings: [] };
+    const c = (e?.checks ?? {}) as any;
+    const status = campaignPostStatus({
+      hasTemplate: !!p.templateId, templateApproved: !!p.templateApproved, dataMissing: p.dataMissing ?? [], liveMissing: p.liveMissing ?? [],
+      checks: results, edited: !!e?.edited, imageUploaded: e?.imageSource === 'uploaded', imageUrl: e?.imageUrl ?? null,
+      imageRequired: p.platform === 'instagram', text, approval: c.approval ?? null, rejection: c.rejection ?? null,
+    });
+    return { text, status, results };
   }
 
   /**
@@ -204,7 +219,7 @@ export class CampaignBuildService implements OnModuleInit, OnModuleDestroy {
    * longer has are cancelled; a post whose text staff edited keeps its text.
    * A new post whose time has already passed is created as "past".
    */
-  async rebuild(campaignId: string, actorId: string | null, actorName: string | null) {
+  async rebuild(campaignId: string, actorId: string | null, actorName: string | null, opts: { only?: string[]; quiet?: boolean } = {}) {
     const inp = await this.inputs(campaignId);
     if (!inp) throw new NotFoundException('No such campaign.');
     const want = inp.campaign.enabled ? this.desired(inp).posts : [];
@@ -220,16 +235,19 @@ export class CampaignBuildService implements OnModuleInit, OnModuleDestroy {
         const k = key(p);
         seen.add(k);
         const e = byKey.get(k);
+        // a status refresh after an edit, image or decision touches only those posts
+        if (opts.only && (!e || !opts.only.includes(e.id))) continue;
         const data = {
           stageKey: p.slot.stageKey, dayNo: p.slot.dayNo ?? null, dueAt: p.dueAt, kind: p.kind,
           templateId: p.templateId,
           data: { label: p.slot.label, postType: p.slot.postType, missing: p.missing, creative: p.creative ?? null } as any,
         };
         if (!e) {
+          const f = this.finalize(inp, p, null);
           await tx.campaignPost.create({
             data: {
               ...data, campaignId, slotKey: p.slot.slotKey, mode: p.mode, platform: p.platform, lang: p.lang,
-              text: p.text, status: p.dueAt.getTime() < now ? 'past' : p.status,
+              text: f.text, status: p.dueAt.getTime() < now ? 'past' : f.status, checks: { results: f.results } as any,
             },
           });
           counts.created++;
@@ -243,22 +261,23 @@ export class CampaignBuildService implements OnModuleInit, OnModuleDestroy {
           } else counts.unchanged++;
           continue;
         }
-        const text = e.edited ? e.text : p.text;
-        const status = e.status === 'past' && new Date(e.dueAt).getTime() === p.dueAt.getTime() ? 'past' : p.status;
-        const same = e.text === text && e.status === status && new Date(e.dueAt).getTime() === p.dueAt.getTime() && e.templateId === p.templateId
-          && stable(e.data) === stable(data.data);
+        const f = this.finalize(inp, p, e);
+        const status = e.status === 'past' && new Date(e.dueAt).getTime() === p.dueAt.getTime() ? 'past' : f.status;
+        const checks = { ...(e.checks ?? {}), results: f.results };
+        const same = e.text === f.text && e.status === status && new Date(e.dueAt).getTime() === p.dueAt.getTime() && e.templateId === p.templateId
+          && stable(e.data) === stable(data.data) && stable(e.checks) === stable(checks);
         if (same) { counts.unchanged++; continue; }
-        await tx.campaignPost.update({ where: { id: e.id }, data: { ...data, text, status } });
+        await tx.campaignPost.update({ where: { id: e.id }, data: { ...data, text: f.text, status, checks: checks as any } });
         counts.updated++;
       }
-      for (const e of existing) {
+      for (const e of opts.only ? [] : existing) {
         if (seen.has(key(e)) || DONE.has(e.status) || e.status === 'cancelled') continue;
         await tx.campaignPost.update({ where: { id: e.id }, data: { status: 'cancelled' } });
         counts.cancelled++;
       }
-      await tx.campaign.update({ where: { id: campaignId }, data: { builtFrom: { hash: inp.hash } as any, builtAt: new Date() } });
+      if (!opts.only) await tx.campaign.update({ where: { id: campaignId }, data: { builtFrom: { hash: inp.hash } as any, builtAt: new Date() } });
     }, { timeout: 60_000 }));
-    await this.run(() => this.db().campaignLog.create({
+    if (!opts.quiet) await this.run(() => this.db().campaignLog.create({
       data: { campaignId, action: 'rebuild', actorId, actorName, detail: counts as any },
     })).catch(() => { /* best effort */ });
     return counts;
@@ -354,7 +373,7 @@ export class CampaignBuildService implements OnModuleInit, OnModuleDestroy {
         if (p.imageSource === 'uploaded') { checks.generatedImage = input.url; checks.generatedSpec = input.spec ?? null; }
         else { checks.generatedImage = input.url; checks.imageSpec = input.spec ?? null; }
       } else {
-        checks.imageUploadedBy = by; checks.imageUploadedAt = new Date().toISOString(); checks.uploadSpec = checks.imageSpec ?? null;
+        checks.imageUploadedBy = by; checks.imageUploadedById = actorId ?? null; checks.imageUploadedAt = new Date().toISOString(); checks.uploadSpec = checks.imageSpec ?? null;
       }
       const keepUploaded = input.source === 'generated' && p.imageSource === 'uploaded';
       await this.run(() => this.db().campaignPost.update({
@@ -368,6 +387,7 @@ export class CampaignBuildService implements OnModuleInit, OnModuleDestroy {
         data: { campaignId: input.campaignId, postId: ids[0], action: 'image.upload', actorId: actorId ?? null, actorName: by, detail: { posts: ids.length } as any },
       })).catch(() => { /* best effort */ });
     }
+    if (changed) await this.rebuild(input.campaignId, actorId ?? null, by, { only: ids, quiet: true });
     return { changed };
   }
 
@@ -379,7 +399,7 @@ export class CampaignBuildService implements OnModuleInit, OnModuleDestroy {
       if (DONE.has(p.status) || p.imageSource !== 'uploaded') continue;
       const c = { ...(p.checks ?? {}) } as any;
       const url = c.generatedImage ?? null;
-      delete c.imageUploadedBy; delete c.imageUploadedAt; delete c.uploadSpec;
+      delete c.imageUploadedBy; delete c.imageUploadedById; delete c.imageUploadedAt; delete c.uploadSpec;
       if (c.generatedSpec !== undefined) { c.imageSpec = c.generatedSpec; delete c.generatedSpec; }
       await this.run(() => this.db().campaignPost.update({ where: { id: p.id }, data: { imageUrl: url, imageSource: url ? 'generated' : null, checks: c } }));
       changed++;
@@ -388,7 +408,131 @@ export class CampaignBuildService implements OnModuleInit, OnModuleDestroy {
     await this.run(() => this.db().campaignLog.create({
       data: { campaignId: input.campaignId, action: 'image.revert', actorId: actorId ?? null, actorName: by, detail: { posts: changed } as any },
     })).catch(() => { /* best effort */ });
+    if (changed) await this.rebuild(input.campaignId, actorId ?? null, by, { only: posts.map((p) => p.id), quiet: true });
     return { changed };
+  }
+
+  /* ── post edits and approval (step 5) ──────────────────────────────── */
+
+  private async postsOf(ids: string[]) {
+    const uniq = [...new Set(ids.map(String))].slice(0, 50);
+    if (!uniq.length) throw new BadRequestException('No posts chosen.');
+    const posts: any[] = await this.run(() => this.db().campaignPost.findMany({ where: { id: { in: uniq } } }));
+    if (posts.length !== uniq.length) throw new NotFoundException('Some of those posts no longer exist.');
+    const done = posts.find((p) => DONE.has(p.status));
+    if (done) throw new BadRequestException('A posted post cannot be changed.');
+    return posts;
+  }
+
+  /** Refresh the statuses of these posts, campaign by campaign. */
+  private async refresh(posts: any[], actorId: string | null, by: string | null) {
+    const byCampaign = new Map<string, string[]>();
+    for (const p of posts) byCampaign.set(p.campaignId, [...(byCampaign.get(p.campaignId) ?? []), p.id]);
+    for (const [cid, ids] of byCampaign) await this.rebuild(cid, actorId, by, { only: ids, quiet: true });
+  }
+
+  private async logPosts(posts: any[], action: string, actorId: string | null, by: string | null, detail: any) {
+    for (const p of posts) {
+      await this.run(() => this.db().campaignLog.create({
+        data: { campaignId: p.campaignId, postId: p.id, action, actorId, actorName: by, detail },
+      })).catch(() => { /* best effort */ });
+    }
+  }
+
+  /** Staff change a post's text. It then needs a second person's approval. */
+  async editPost(actorId: string | undefined, input: { postId: string; text: string }) {
+    const [p] = await this.postsOf([input.postId]);
+    const text = String(input.text ?? '').replace(/\r\n/g, '\n').trim();
+    if (!text) throw new BadRequestException('The post needs some text.');
+    if (text.length > 5000) throw new BadRequestException('Keep the post under 5,000 characters.');
+    if (!p.templateId) throw new BadRequestException('This post has no template yet, so there is nothing to edit.');
+    const by = await this.nameOf(actorId);
+    const c = { ...(p.checks ?? {}) } as any;
+    c.editedById = actorId ?? null; c.editedBy = by; c.editedAt = new Date().toISOString();
+    delete c.approval; delete c.rejection;
+    await this.run(() => this.db().campaignPost.update({ where: { id: p.id }, data: { text, edited: true, checks: c } }));
+    await this.logPosts([p], 'post.edit', actorId ?? null, by, { length: text.length });
+    await this.refresh([p], actorId ?? null, by);
+    return { ok: true };
+  }
+
+  /** Go back to the template's text. */
+  async undoEdit(actorId: string | undefined, input: { postId: string }) {
+    const [p] = await this.postsOf([input.postId]);
+    if (!p.edited) return { ok: true };
+    const by = await this.nameOf(actorId);
+    const c = { ...(p.checks ?? {}) } as any;
+    for (const k of ['editedById', 'editedBy', 'editedAt', 'approval', 'rejection']) delete c[k];
+    await this.run(() => this.db().campaignPost.update({ where: { id: p.id }, data: { edited: false, checks: c } }));
+    await this.logPosts([p], 'post.undo-edit', actorId ?? null, by, {});
+    await this.refresh([p], actorId ?? null, by);
+    return { ok: true };
+  }
+
+  /** Who prepared a post's human change: the editor of its text and the uploader of its image. */
+  private preparers(p: any): { ids: string[]; names: string[] } {
+    const c = (p.checks ?? {}) as any;
+    const ids = [p.edited ? c.editedById : null, p.imageSource === 'uploaded' ? c.imageUploadedById : null].filter(Boolean) as string[];
+    const names = [p.edited ? c.editedBy : null, p.imageSource === 'uploaded' ? c.imageUploadedBy : null].filter(Boolean) as string[];
+    return { ids: [...new Set(ids)], names: [...new Set(names)] };
+  }
+
+  /**
+   * Approve or reject posts that need approval. The approver may not be the
+   * person who edited the text or uploaded the image, and a post that fails a
+   * check cannot be approved. A decision holds only for the text and image it
+   * was given for.
+   */
+  async decidePosts(actorId: string | undefined, input: { postIds: string[]; decision: 'approved' | 'rejected'; note?: string }) {
+    if (!actorId) throw new BadRequestException('Sign in again.');
+    const note = String(input.note ?? '').trim().slice(0, 2000);
+    if (input.decision === 'rejected' && !note) throw new BadRequestException('Say why the post is rejected.');
+    const posts = await this.postsOf(input.postIds);
+    const problems: string[] = [];
+    for (const p of posts) {
+      const label = `${(p.data as any)?.label ?? p.stageKey} (${p.platform}, ${p.lang})`;
+      if (!['needs_approval', 'rejected', 'approved'].includes(p.status)) problems.push(`${label} does not need approval.`);
+      else if (this.preparers(p).ids.includes(actorId)) problems.push(`${label}: you prepared this change, so someone else must approve it.`);
+      else if (input.decision === 'approved' && ((p.checks as any)?.results?.errors ?? []).length) problems.push(`${label} fails a check.`);
+    }
+    if (problems.length) throw new BadRequestException({ message: problems[0], problems });
+    const by = await this.nameOf(actorId);
+    const at = new Date().toISOString();
+    for (const p of posts) {
+      const c = { ...(p.checks ?? {}) } as any;
+      const stamp = { byId: actorId, byName: by, at, textHash: campaignTextHash(p.text), imageUrl: p.imageUrl ?? null, note: note || null };
+      if (input.decision === 'approved') { c.approval = stamp; delete c.rejection; } else { c.rejection = stamp; delete c.approval; }
+      const prep = this.preparers(p);
+      await this.run(() => this.prisma.$transaction(async (tx: any) => {
+        await tx.campaignPost.update({ where: { id: p.id }, data: { checks: c } });
+        await tx.campaignApproval.create({
+          data: {
+            targetType: 'post', targetId: p.id, preparedById: prep.ids[0] ?? null, preparedByName: prep.names.join(', ') || null,
+            approverId: actorId, approverName: by, decision: input.decision, note: note || null,
+            checklist: { textHash: stamp.textHash, imageUrl: stamp.imageUrl } as any,
+          },
+        });
+      }));
+    }
+    await this.logPosts(posts, input.decision === 'approved' ? 'post.approve' : 'post.reject', actorId, by, note ? { note } : {});
+    await this.refresh(posts, actorId, by);
+    return { done: posts.length };
+  }
+
+  /** Posts waiting for a decision, across every campaign, soonest first. */
+  async approvals() {
+    const rows: any[] = await this.run(() => this.db().campaignPost.findMany({
+      where: { status: { in: ['needs_approval', 'rejected'] } }, orderBy: [{ dueAt: 'asc' }], take: 300,
+      select: { id: true, campaignId: true, stageKey: true, dueAt: true, mode: true, platform: true, lang: true, text: true, imageUrl: true, imageSource: true, status: true, edited: true, data: true, checks: true },
+    }));
+    const camps: any[] = rows.length ? await this.run(() => this.db().campaign.findMany({ where: { id: { in: [...new Set(rows.map((r) => r.campaignId))] } }, select: { id: true, ipoId: true } })) : [];
+    const ipos: any[] = camps.length ? await this.run(() => this.prisma.ipo.findMany({ where: { id: { in: camps.map((c) => c.ipoId) } }, select: { id: true, symbol: true, name: true } })) : [];
+    const ipoOf = new Map(camps.map((c) => [c.id, ipos.find((i) => i.id === c.ipoId)]));
+    return rows.map((r) => {
+      const i = ipoOf.get(r.campaignId);
+      const prep = this.preparers(r);
+      return { ...r, symbol: i?.symbol ?? null, ipoName: i?.name ?? null, preparedById: prep.ids, preparedBy: prep.names };
+    });
   }
 
   /** Create or update an IPO's campaign, then rebuild its posts. */

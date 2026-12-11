@@ -2230,3 +2230,13 @@ export async function uploadCampaignImage(b: { campaignId: string; postIds: stri
 }
 export const revertCampaignImage = (campaignId: string, postIds: string[]) =>
   postJ<{ changed: number }>('/admin/campaigns/images/revert', { campaignId, postIds });
+
+/* Campaign posts: edits and approval (step 5) */
+export interface CampaignApprovalRow extends CampaignPostRow {
+  campaignId: string; symbol: string | null; ipoName: string | null; preparedById: string[]; preparedBy: string[];
+}
+export const editCampaignPost = (postId: string, text: string) => postJ<{ ok: boolean }>('/admin/campaigns/posts/edit', { postId, text });
+export const undoCampaignPostEdit = (postId: string) => postJ<{ ok: boolean }>('/admin/campaigns/posts/undo-edit', { postId });
+export const approveCampaignPosts = (postIds: string[], note?: string) => postJ<{ done: number }>('/admin/campaigns/posts/approve', { postIds, note });
+export const rejectCampaignPosts = (postIds: string[], note: string) => postJ<{ done: number }>('/admin/campaigns/posts/reject', { postIds, note });
+export const fetchCampaignApprovals = () => authed<CampaignApprovalRow[]>(`${API}/admin/campaigns/approvals`, { method: 'GET' });

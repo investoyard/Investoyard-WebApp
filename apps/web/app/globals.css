@@ -8466,3 +8466,11 @@ a.db-ipo:hover { color: var(--brand); text-decoration: underline; }
 .cmp-img.wide .cmp-img-none { aspect-ratio: 16 / 9; }
 .cmp-img figcaption { display: grid; gap: 6px; padding: 8px 10px; font-size: 12.5px; background: var(--surface); }
 .cmp-img-act { display: flex; flex-wrap: wrap; gap: 4px; }
+/* Campaign posts: edit and approval (step 5) */
+.cmp-text .banner { margin: 8px 0 0; }
+.cmp-text > .cmp-row:last-child, .cmp-text > .cmp-decide { margin-top: 8px; }
+textarea.cmp-edit { width: 100%; font: 13.5px/1.55 var(--font-sans); resize: vertical; }
+.cmp-decide { display: grid; gap: 6px; margin-top: 8px; }
+.cmp-decide textarea { width: 100%; resize: vertical; }
+.cmp-appr-img { width: 120px; border-radius: 6px; border: 1px solid var(--border); display: block; }
+.cmp-appr-text { margin: 0; white-space: pre-wrap; word-break: break-word; font: 12.5px/1.5 var(--font-sans); max-height: 9.5em; overflow: auto; }

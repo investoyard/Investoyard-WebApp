@@ -24,9 +24,10 @@ import { Modal } from '@/components/ui/Modal';
 import { Toasts, useToast } from '@/components/ui/Toast';
 import { CampaignSettingsEditor } from '@/components/admin/CampaignSettingsEditor';
 import * as api from '@/lib/tenants-admin';
-import type { CampaignPlanRow, CampaignTemplateDetail, CampaignTemplateRow } from '@/lib/tenants-admin';
+import type { CampaignApprovalRow, CampaignPlanRow, CampaignTemplateDetail, CampaignTemplateRow } from '@/lib/tenants-admin';
+import { CAMPAIGN_STATUS } from '@/lib/campaignUi';
 
-type Tab = 'ipos' | 'plans' | 'templates';
+type Tab = 'ipos' | 'approvals' | 'plans' | 'templates';
 type Push = (text: string, tone?: 'ok' | 'err') => void;
 const when = (d?: string | null) => (d ? new Date(d).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—');
 const tierClass = (key: string) => (key === 'silver' ? 'cmp-silver' : key === 'gold' ? 'cmp-gold' : key === 'platinum' ? 'cmp-plat' : '');
@@ -41,11 +42,12 @@ export default function CampaignsAdmin() {
     <div>
       <PageHead title="Campaigns" sub="Social media posts for each IPO, built from its data." />
       <div className="seg" role="tablist" style={{ marginBottom: 16 }}>
-        {([['ipos', 'IPOs'], ['plans', 'Plans'], ['templates', 'Templates']] as [Tab, string][]).map(([k, l]) => (
+        {([['ipos', 'IPOs'], ['approvals', 'Approvals'], ['plans', 'Plans'], ['templates', 'Templates']] as [Tab, string][]).map(([k, l]) => (
           <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>{l}</button>
         ))}
       </div>
       {tab === 'ipos' && <IposView push={toast.push} />}
+      {tab === 'approvals' && <ApprovalsView canApprove={operatorCan(me, 'campaign.approve')} meId={me?.id ?? ''} push={toast.push} />}
       {tab === 'plans' && <PlansView canEdit={canEdit} push={toast.push} />}
       {tab === 'templates' && <TemplatesView canEdit={canEdit} meId={me?.id ?? ''} push={toast.push} />}
       <Toasts toasts={toast.toasts} />
@@ -82,7 +84,7 @@ function IposView({ push }: { push: Push }) {
                     <td>{r.type === 'sme' ? 'SME' : 'Mainboard'}</td>
                     <td className="cmp-nw">{d(r.openDate)} – {d(r.closeDate)}</td>
                     <td>{!c ? <span className="cmp-muted">Not set up</span> : !c.enabled ? <span className="st mut">Off</span> : <span className={`cmp-tier ${tierClass(c.planKey)}`}>{c.planKey}</span>}</td>
-                    <td className="cmp-small">{c?.enabled ? <>{n('scheduled')} ready · {n('waiting_template')} awaiting template · {n('needs_data')} need data</> : '—'}</td>
+                    <td className="cmp-small">{c?.enabled ? <>{n('ready') + n('approved')} ready{n('needs_approval') ? <> · <b>{n('needs_approval')} need approval</b></> : null}{n('blocked') ? <> · {n('blocked')} fail a check</> : null}{n('needs_image') ? <> · {n('needs_image')} need an image</> : null} · {n('waiting_template')} awaiting template · {n('needs_data')} need data</> : '—'}</td>
                     <td className="cmp-nw cmp-small">{c?.nextDue ? new Date(c.nextDue).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : '—'}</td>
                     <td><a className="btn btn-ghost btn-sm" href={`/admin/campaigns/ipo?symbol=${encodeURIComponent(r.symbol)}`}>{c ? 'Open' : 'Set up'}</a></td>
                   </tr>
@@ -93,6 +95,76 @@ function IposView({ push }: { push: Push }) {
         </div>
       </div>
     </>
+  );
+}
+
+/* ── Approvals ─────────────────────────────────────────────────────────── */
+
+/** Posts a colleague edited or gave an uploaded image, waiting for a second person. */
+function ApprovalsView({ canApprove, meId, push }: { canApprove: boolean; meId: string; push: Push }) {
+  const [rows, setRows] = useState<CampaignApprovalRow[] | null>(null);
+  const [rejecting, setRejecting] = useState<string | null>(null);
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(() => { api.fetchCampaignApprovals().then(setRows).catch((e) => push(e.message, 'err')); }, [push]);
+  useEffect(() => { load(); }, [load]);
+  if (!rows) return <Loader />;
+  const act = async (fn: () => Promise<unknown>, ok: string) => {
+    setBusy(true);
+    try { await fn(); push(ok, 'ok'); setRejecting(null); setNote(''); load(); }
+    catch (e: any) { push(e.message, 'err'); }
+    finally { setBusy(false); }
+  };
+  const plat = (p: string) => CAMPAIGN_PLATFORMS.find((x) => x.key === p)?.label ?? p;
+  return (
+    <div className="card">
+      <div className="card-head"><h3>Waiting for approval</h3><span className="count-badge">{rows.length}</span></div>
+      {!rows.length ? <div className="card-pad cmp-muted">Nothing is waiting. Posts built straight from an approved template need no approval; only edited text or an uploaded image does.</div> : (
+        <div style={{ overflowX: 'auto' }}>
+          <table className="table">
+            <thead><tr><th>Due</th><th>IPO · post</th><th>Text</th><th>Image</th><th>Prepared by</th><th /></tr></thead>
+            <tbody>
+              {rows.map((r) => {
+                const [cls, label] = CAMPAIGN_STATUS[r.status] ?? ['mut', r.status];
+                const mine = r.preparedById.includes(meId);
+                const c = r.checks ?? {};
+                return (
+                  <tr key={r.id}>
+                    <td className="cmp-nw cmp-small">{new Date(r.dueAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</td>
+                    <td>
+                      <a href={`/admin/campaigns/ipo?symbol=${encodeURIComponent(r.symbol ?? '')}`}><b>{r.symbol}</b></a> · {(r.data as any)?.label ?? r.stageKey}
+                      <div className="cmp-small cmp-muted">{plat(r.platform)} · {CAMPAIGN_LANG_LABEL[r.lang as 'en' | 'gu'] ?? r.lang}{r.mode === 'ghost' ? ' · ghost' : ''} <span className={`st ${cls}`}>{label}</span></div>
+                      {r.status === 'rejected' && c.rejection && <div className="cmp-small">Rejected by {c.rejection.byName ?? 'someone'}: {c.rejection.note}</div>}
+                    </td>
+                    <td style={{ minWidth: 280 }}><pre className="cmp-appr-text">{r.text}</pre>{r.edited && <div className="cmp-small cmp-muted">edited</div>}</td>
+                    <td>{r.imageUrl ? <a href={r.imageUrl} target="_blank" rel="noreferrer"><img className="cmp-appr-img" src={r.imageUrl} alt="Post image" /></a> : <span className="cmp-muted">—</span>}{r.imageSource === 'uploaded' && <div className="cmp-small cmp-muted">uploaded</div>}</td>
+                    <td className="cmp-small">{r.preparedBy.join(', ') || '—'}</td>
+                    <td style={{ minWidth: 200 }}>
+                      {!canApprove ? <span className="cmp-small cmp-muted">Needs someone with approval rights.</span>
+                        : mine ? <span className="cmp-small cmp-muted">You prepared this; someone else approves it.</span>
+                          : rejecting === r.id ? (
+                            <div className="cmp-decide">
+                              <textarea className="input" rows={2} placeholder="Why is it rejected?" value={note} onChange={(e) => setNote(e.target.value)} />
+                              <div className="cmp-row">
+                                <button className="btn btn-danger btn-sm" disabled={busy || !note.trim()} onClick={() => act(() => api.rejectCampaignPosts([r.id], note.trim()), 'Rejected.')}>Reject</button>
+                                <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => setRejecting(null)}>Cancel</button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="cmp-row">
+                              <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => act(() => api.approveCampaignPosts([r.id]), 'Approved.')}>Approve</button>
+                              <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => { setRejecting(r.id); setNote(''); }}>Reject…</button>
+                            </div>
+                          )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
   );
 }
 

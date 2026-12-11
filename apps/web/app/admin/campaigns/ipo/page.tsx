@@ -24,6 +24,7 @@ import { CampaignSettingsEditor } from '@/components/admin/CampaignSettingsEdito
 import * as api from '@/lib/tenants-admin';
 import type { CampaignDetail, CampaignPostRow } from '@/lib/tenants-admin';
 import { creativeKey, creativeSize, drawCreative, type CreativeSpec } from '@/lib/campaignCreative';
+import { CAMPAIGN_STATUS, campaignPreparerIds } from '@/lib/campaignUi';
 
 /** Posts that need an image drawn now: a still-image platform, image text with
  *  nothing missing, not live (figures come at post time), not finished. */
@@ -49,18 +50,7 @@ function imageGroups(posts: CampaignPostRow[], logoUrl: string | null): ImageGro
   return [...m.values()];
 }
 
-const STATUS: Record<string, [string, string]> = {
-  scheduled: ['ok', 'Ready'],
-  waiting_template: ['warn', 'Template not approved'],
-  needs_data: ['bad', 'Needs data'],
-  needs_template: ['bad', 'No template'],
-  awaiting_figures: ['brand', 'Waits for live figures'],
-  past: ['mut', 'Time passed'],
-  cancelled: ['mut', 'Cancelled'],
-  posted: ['ok', 'Posted'],
-  exported: ['ok', 'Exported'],
-};
-const chip = (s: string) => { const [c, l] = STATUS[s] ?? ['mut', s]; return <span className={`st ${c}`}>{l}</span>; };
+const chip = (s: string) => { const [c, l] = CAMPAIGN_STATUS[s] ?? ['mut', s]; return <span className={`st ${c}`}>{l}</span>; };
 const platLabel = (p: string) => CAMPAIGN_PLATFORMS.find((x) => x.key === p)?.label ?? p;
 const istDay = (iso: string) => new Date(new Date(iso).getTime() + 330 * 60_000).toISOString().slice(0, 10);
 const istTime = (iso: string) => new Date(iso).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' });
@@ -106,7 +96,7 @@ function CampaignIpoPage() {
       <PageHead title={d.ipo.name} sub={`${d.ipo.symbol} · campaign`} back={{ href: '/admin/campaigns', label: 'Campaigns' }} />
       <Facts d={d} />
       <CampaignForm key={d.campaign?.updatedAt ?? 'new'} d={d} canEdit={operatorCan(me, 'campaign.prepare')} push={toast.push} reload={load} />
-      {d.campaign && <Calendar d={d} canEdit={operatorCan(me, 'campaign.prepare')} push={toast.push} reload={load} />}
+      {d.campaign && <Calendar d={d} canEdit={operatorCan(me, 'campaign.prepare')} canApprove={operatorCan(me, 'campaign.approve')} meId={me?.id ?? ''} push={toast.push} reload={load} />}
       <Toasts toasts={toast.toasts} />
     </div>
   );
@@ -281,9 +271,9 @@ function ImagesBar({ d, canEdit, push, reload }: { d: CampaignDetail; canEdit: b
   );
 }
 
-function Calendar({ d, canEdit, push, reload }: { d: CampaignDetail; canEdit: boolean; push: (t: string, tone?: 'ok' | 'err') => void; reload: () => void }) {
+function Calendar({ d, canEdit, canApprove, meId, push, reload }: { d: CampaignDetail; canEdit: boolean; canApprove: boolean; meId: string; push: (t: string, tone?: 'ok' | 'err') => void; reload: () => void }) {
   const [showCancelled, setShowCancelled] = useState(false);
-  const [open, setOpen] = useState<CampaignPostRow[] | null>(null);
+  const [open, setOpen] = useState<string[] | null>(null);
   const [busy, setBusy] = useState(false);
   const posts = d.posts.filter((p) => showCancelled || p.status !== 'cancelled');
   const counts = useMemo(() => {
@@ -346,7 +336,7 @@ function Calendar({ d, canEdit, push, reload }: { d: CampaignDetail; canEdit: bo
                         <td><b>{p0.data?.label ?? p0.stageKey}</b>{p0.kind === 'live' && <span className="cmp-live">live</span>}{p0.mode === 'ghost' && <span className="cmp-ghost">ghost</span>}</td>
                         <td className="cmp-muted cmp-small">{list.map((p) => `${platLabel(p.platform)}${p.lang === 'gu' ? ' (GU)' : ''}`).join(', ')}</td>
                         <td>{statuses.map((s) => <Fragment key={s}>{chip(s)} </Fragment>)}</td>
-                        <td><button className="btn btn-ghost btn-sm" onClick={() => setOpen(list)}>Preview</button></td>
+                        <td><button className="btn btn-ghost btn-sm" onClick={() => setOpen(list.map((p) => p.id))}>Preview</button></td>
                       </tr>
                     );
                   })}
@@ -356,16 +346,17 @@ function Calendar({ d, canEdit, push, reload }: { d: CampaignDetail; canEdit: bo
           </table>
         </div>
       </div>
-      {open && <PreviewModal posts={open} d={d} canEdit={canEdit} onClose={() => setOpen(null)} push={push} reload={() => { setOpen(null); reload(); }} />}
+      {open && <PreviewModal posts={d.posts.filter((p) => open.includes(p.id))} d={d} canEdit={canEdit} canApprove={canApprove} meId={meId} onClose={() => setOpen(null)} push={push} reload={reload} />}
     </>
   );
 }
 
-function PreviewModal({ posts, d, canEdit, onClose, push, reload }: {
-  posts: CampaignPostRow[]; d: CampaignDetail; canEdit: boolean; onClose: () => void; push: (t: string, tone?: 'ok' | 'err') => void; reload: () => void;
+function PreviewModal({ posts, d, canEdit, canApprove, meId, onClose, push, reload }: {
+  posts: CampaignPostRow[]; d: CampaignDetail; canEdit: boolean; canApprove: boolean; meId: string; onClose: () => void; push: (t: string, tone?: 'ok' | 'err') => void; reload: () => void;
 }) {
   const p0 = posts[0];
   const [busy, setBusy] = useState<string | null>(null);
+  if (!p0) return null;
   const copy = async (t: string) => { try { await navigator.clipboard.writeText(t); push('Copied.', 'ok'); } catch { push('Could not copy.', 'err'); } };
   // posts sharing one image: same language and size
   const imgs = new Map<string, CampaignPostRow[]>();
@@ -421,21 +412,84 @@ function PreviewModal({ posts, d, canEdit, onClose, push, reload }: {
           })}
         </div>
       )}
-      {posts.map((p) => (
-        <div key={p.id} className="cmp-text">
-          <div className="cmp-text-head cmp-row cmp-between">
-            <span><b>{platLabel(p.platform)}</b> · {CAMPAIGN_LANG_LABEL[p.lang as 'en' | 'gu'] ?? p.lang} {chip(p.status)}{p.edited && <span className="cmp-muted"> · edited</span>}</span>
-            {p.text && <button className="btn btn-ghost btn-sm" onClick={() => copy(p.text)}>Copy</button>}
-          </div>
-          {p.text ? <pre>{p.text}</pre> : <p className="cmp-muted">No approved or draft template for this post yet.</p>}
-          {(p.data?.missing ?? []).length > 0 && (
-            <div className="cmp-holders">
-              <span className="cmp-muted cmp-small">Still to fill:</span>
-              {(p.data?.missing ?? []).map((m) => <code key={m}>{m}</code>)}
-            </div>
-          )}
-        </div>
-      ))}
+      {posts.map((p) => <PostText key={p.id} p={p} canEdit={canEdit} canApprove={canApprove} meId={meId} push={push} reload={reload} copy={copy} />)}
     </Modal>
+  );
+}
+
+const FINISHED = new Set(['past', 'cancelled', 'posted', 'exported']);
+const stamp = (iso?: string | null) => (iso ? new Date(iso).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : '');
+
+/** One post's text, its check results, and edit / approve / reject. */
+function PostText({ p, canEdit, canApprove, meId, push, reload, copy }: {
+  p: CampaignPostRow; canEdit: boolean; canApprove: boolean; meId: string;
+  push: (t: string, tone?: 'ok' | 'err') => void; reload: () => void; copy: (t: string) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(p.text);
+  const [rejecting, setRejecting] = useState(false);
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const c = p.checks ?? {};
+  const results = (c.results ?? { errors: [], warnings: [] }) as { errors: string[]; warnings: string[] };
+  const finished = FINISHED.has(p.status);
+  const mine = campaignPreparerIds(p).includes(meId);
+  const decidable = ['needs_approval', 'rejected'].includes(p.status);
+  const act = async (fn: () => Promise<unknown>, ok: string) => {
+    setBusy(true);
+    try { await fn(); push(ok, 'ok'); setEditing(false); setRejecting(false); setNote(''); reload(); }
+    catch (e: any) { push(e.message, 'err'); }
+    finally { setBusy(false); }
+  };
+  return (
+    <div className="cmp-text">
+      <div className="cmp-text-head cmp-row cmp-between">
+        <span><b>{platLabel(p.platform)}</b> · {CAMPAIGN_LANG_LABEL[p.lang as 'en' | 'gu'] ?? p.lang} {chip(p.status)}
+          {p.edited && <span className="cmp-muted"> · edited{c.editedBy ? ` by ${c.editedBy}` : ''}</span>}
+          {p.imageSource === 'uploaded' && <span className="cmp-muted"> · image uploaded{c.imageUploadedBy ? ` by ${c.imageUploadedBy}` : ''}</span>}
+        </span>
+        <span className="cmp-row">
+          {p.text && !editing && <button className="btn btn-ghost btn-sm" onClick={() => copy(p.text)}>Copy</button>}
+          {canEdit && !finished && p.templateId && !editing && <button className="btn btn-ghost btn-sm" onClick={() => { setDraft(p.text); setEditing(true); }}>Edit</button>}
+          {canEdit && !finished && p.edited && !editing && <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => act(() => api.undoCampaignPostEdit(p.id), 'Back to the template text.')}>Undo edit</button>}
+        </span>
+      </div>
+      {editing ? (
+        <>
+          <textarea className="input cmp-edit" value={draft} rows={Math.min(18, Math.max(6, draft.split('\n').length + 1))} onChange={(e) => setDraft(e.target.value)} />
+          <div className="cmp-row cmp-small cmp-muted">Keep the risk line{p.mode === 'brand' && p.platform !== 'x' ? ' and the disclaimer' : ''}. After saving, someone else approves the post.</div>
+          <div className="cmp-row" style={{ marginTop: 8 }}>
+            <button className="btn btn-primary btn-sm" disabled={busy || !draft.trim()} onClick={() => act(() => api.editCampaignPost(p.id, draft), 'Saved. The post now needs approval.')}>{busy ? 'Saving…' : 'Save'}</button>
+            <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => setEditing(false)}>Cancel</button>
+          </div>
+        </>
+      ) : p.text ? <pre>{p.text}</pre> : <p className="cmp-muted">No approved or draft template for this post yet.</p>}
+      {(p.data?.missing ?? []).length > 0 && (
+        <div className="cmp-holders">
+          <span className="cmp-muted cmp-small">Still to fill:</span>
+          {(p.data?.missing ?? []).map((m) => <code key={m}>{m}</code>)}
+        </div>
+      )}
+      {!finished && results.errors.length > 0 && <div className="banner bad"><span>Fails a check: {results.errors.join(' ')}</span></div>}
+      {!finished && results.warnings.length > 0 && <div className="banner warn"><span>Worth a look: {results.warnings.join(' ')}</span></div>}
+      {p.status === 'approved' && c.approval && <div className="cmp-small cmp-muted">Approved by {c.approval.byName ?? 'someone'} · {stamp(c.approval.at)}{c.approval.note ? ` · ${c.approval.note}` : ''}</div>}
+      {p.status === 'rejected' && c.rejection && <div className="banner bad"><span>Rejected by {c.rejection.byName ?? 'someone'} · {stamp(c.rejection.at)}: {c.rejection.note}</span></div>}
+      {decidable && canApprove && !editing && (
+        mine ? <div className="cmp-small cmp-muted">You made this change, so someone else approves it.</div> : rejecting ? (
+          <div className="cmp-decide">
+            <textarea className="input" rows={2} placeholder="Why is it rejected? The person who prepared it sees this." value={note} onChange={(e) => setNote(e.target.value)} />
+            <div className="cmp-row">
+              <button className="btn btn-danger btn-sm" disabled={busy || !note.trim()} onClick={() => act(() => api.rejectCampaignPosts([p.id], note.trim()), 'Rejected.')}>Reject</button>
+              <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => setRejecting(false)}>Cancel</button>
+            </div>
+          </div>
+        ) : (
+          <div className="cmp-row">
+            <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => act(() => api.approveCampaignPosts([p.id]), 'Approved.')}>Approve</button>
+            <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => setRejecting(true)}>Reject…</button>
+          </div>
+        )
+      )}
+    </div>
   );
 }

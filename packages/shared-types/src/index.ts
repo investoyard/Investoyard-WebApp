@@ -363,3 +363,4 @@ export * from './cardResv';
 export * from './campaign';
 export * from './campaignTemplate';
 export * from './campaignCalendar';
+export * from './campaignPost';
