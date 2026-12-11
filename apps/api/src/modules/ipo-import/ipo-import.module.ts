@@ -13,7 +13,7 @@ import { UPLOAD_DIR } from '../upload/upload.module';
 import { IpoImportService } from './ipo-import.service';
 import { CatalogUpdateService } from './catalog-update.service';
 import { parsePreanchor } from './nse-parsers/preanchor';
-import { parseAnchor } from './nse-parsers/anchor';
+import { parseAnchor, reconcileAnchor } from './nse-parsers/anchor';
 import { parseIpoNote } from './nse-parsers/ipo-note';
 import { IpoNoteRewriteService } from './ipo-note-rewrite.service';
 import { CardVisionService, isCardMime } from './card-vision.service';
@@ -177,6 +177,8 @@ export class IpoImportController {
     if (raw.investors.length === 0) {
       raw = await this.anchorVision.parse(file.buffer);
     }
+    // Shares x price must equal the amount on every row; fix what a misread broke (2026-12-11).
+    raw = reconcileAnchor(raw);
     const anchors = await this.svc['prisma'].anchorMaster.findMany({
       where: { active: true }, select: { id: true, name: true },
     });

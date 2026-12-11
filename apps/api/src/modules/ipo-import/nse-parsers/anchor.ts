@@ -289,3 +289,50 @@ export function parseAnchorRows(rows: { text: string }[]): ParsedAnchor {
 
   return out;
 }
+
+/**
+ * Check every row against its own arithmetic, after EITHER reader (2026-12-11).
+ *
+ * Three live letters came back wrong in ways a sum check alone could not see:
+ * LALBABA's scanned letter lost the leading digits of four share counts
+ * (755 for 1,95,755) while the amounts were right; VERITASFIN and INCRDFIN
+ * came back with every AMOUNT and the header total ten times too big (or with a
+ * digit inserted) while the share counts were right. A roster row states its
+ * shares, the price and the amount, so shares × price = amount is a free check:
+ *   - matches (within one rupee per share of rounding)   → keep it;
+ *   - the amount divides exactly by the price and that count ENDS in the row's
+ *     digits                                              → the shares were cut
+ *     short: take amount ÷ price;
+ *   - otherwise                                           → trust the shares,
+ *     recompute the amount (an amount is derived, a share count is allotted).
+ * Then a header total that is exactly 10× or 100× the rows is a misread too.
+ * Every change is named in the warnings the review screen prints.
+ */
+export function reconcileAnchor(p: ParsedAnchor): ParsedAnchor {
+  const warnings = [...(p._raw?.warnings ?? [])];
+  const fmt = (n: number) => n.toLocaleString('en-IN');
+  const investors = p.investors.map((inv) => {
+    const price = Number(inv.price) || Number(p.allocationPrice) || 0;
+    const shares = Number(inv.shares) || 0, amount = Number(inv.amount) || 0;
+    if (!price || !shares || !amount || Math.abs(shares * price - amount) <= price) return inv;
+    const derived = amount / price;
+    if (Math.abs(derived - Math.round(derived)) < 0.001 && Math.round(derived) > shares && String(Math.round(derived)).endsWith(String(shares))) {
+      warnings.push(`${inv.name}: shares read as ${fmt(shares)}, but ₹${fmt(amount)} ÷ ₹${price} = ${fmt(Math.round(derived))} — used that.`);
+      return { ...inv, shares: Math.round(derived) };
+    }
+    const fixed = Math.round(shares * price * 100) / 100;
+    warnings.push(`${inv.name}: amount read as ₹${fmt(amount)}, but ${fmt(shares)} × ₹${price} = ₹${fmt(fixed)} — used that.`);
+    return { ...inv, amount: fixed };
+  });
+  const out: ParsedAnchor = { ...p, investors, _raw: { ...(p._raw ?? {}), warnings } };
+  const sum = investors.reduce((a, x) => a + (Number(x.shares) || 0), 0);
+  if (p.totalShares != null && sum > 0 && p.totalShares !== sum) {
+    if (p.totalShares === sum * 10 || p.totalShares === sum * 100) {
+      warnings.push(`Header total read as ${fmt(p.totalShares)}, exactly ${p.totalShares / sum}× the roster's ${fmt(sum)} — used the roster's total.`);
+      out.totalShares = sum;
+    } else if (sum < p.totalShares * 0.9) {
+      warnings.push(`The roster adds up to ${fmt(sum)} of the ${fmt(p.totalShares)} shares in the header — some investors were probably not read. Check the letter.`);
+    }
+  }
+  return out;
+}

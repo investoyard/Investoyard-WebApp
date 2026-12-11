@@ -11,7 +11,7 @@
  * letter — column padding, wrapped fund names and all. Do not tidy it up: the
  * padding and the wrapping are the parser's actual problem.
  */
-import { parseAnchorRows, TAIL, HEADER_TOTAL, stripSrNo, looksLikeName } from './anchor';
+import { parseAnchorRows, reconcileAnchor, TAIL, HEADER_TOTAL, stripSrNo, looksLikeName } from './anchor';
 
 const rows = (texts: string[]) => texts.map((text) => ({ text }));
 
@@ -149,5 +149,33 @@ describe('looksLikeName — a wrapped name may contain a digit', () => {
     ['Sr. No: 4', false],
   ])('%s -> %s', (input, expected) => {
     expect(looksLikeName(input as string)).toBe(expected);
+  });
+});
+
+describe('reconcileAnchor — every row checked against shares × price', () => {
+  const inv = (name: string, shares: number, amount: number, price = 422) => ({ name, shares, pct: 0, price, amount });
+  it('restores share counts that lost their leading digits (real LALBABA rows)', () => {
+    const r = reconcileAnchor({ allocationPrice: 422, investors: [inv('A', 755, 82_608_610), inv('B', 47_390, 19_998_580), inv('C', 338, 100_156_636)] });
+    expect(r.investors.map((i) => i.shares)).toEqual([195_755, 47_390, 237_338]);
+    expect(r._raw!.warnings.length).toBe(2);
+  });
+  it('recomputes amounts read ten times too big, and a header total 10x the rows (real VERITASFIN rows)', () => {
+    const r = reconcileAnchor({ totalShares: 19_486_190, allocationPrice: 351, investors: [inv('A', 1_424_514, 5_000_044_140, 351), inv('B', 524_105, 1_839_608_550, 351)] });
+    expect(r.investors.map((i) => i.amount)).toEqual([500_004_414, 183_960_855]);
+    expect(r.investors.map((i) => i.shares)).toEqual([1_424_514, 524_105]);
+    expect(r.totalShares).toBe(1_948_619);
+  });
+  it('recomputes an amount with a digit inserted (real INCRDFIN row)', () => {
+    const r = reconcileAnchor({ allocationPrice: 130, investors: [inv('A', 400_491, 520_063_830, 130)] });
+    expect(r.investors[0]).toMatchObject({ shares: 400_491, amount: 52_063_830 });
+  });
+  it('leaves a correct roster alone and warns when it covers too little of the header', () => {
+    const ok = [inv('A', 1_000, 422_000), inv('B', 2_000, 844_000)];
+    const r = reconcileAnchor({ totalShares: 3_000, allocationPrice: 422, investors: ok });
+    expect(r.investors).toEqual(ok);
+    expect(r._raw!.warnings).toEqual([]);
+    const short = reconcileAnchor({ totalShares: 25_000, allocationPrice: 422, investors: ok });
+    expect(short.totalShares).toBe(25_000);
+    expect(short._raw!.warnings[0]).toMatch(/probably not read/);
   });
 });
