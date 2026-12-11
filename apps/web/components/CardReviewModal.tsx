@@ -2,6 +2,7 @@
 import { useMemo, useState } from 'react';
 import { Modal } from '@/components/ui/Modal';
 import type { ParsedCard } from '@/lib/tenants-admin';
+import { cardResvToNet } from '@investoyard/shared-types';
 
 /**
  * Review what Claude read off an IPO summary card before any of it reaches the
@@ -193,13 +194,21 @@ export function CardReviewModal({
     add('d-ret', 'Retail discount (₹)', parsed.retailDiscount, 'retailDiscount');
     add('d-sh', 'Shareholder discount (₹)', parsed.shareholderDiscount, 'shareholderDiscount');
 
+    /*
+     * The card prints each category as a share of the WHOLE issue; the form
+     * keeps the split as a share of the NET offer (after employee and other
+     * reserved quotas). cardResvToNet converts, so an employee quota on the
+     * card no longer leaves QIB at 74.75 where the offer is 75 of the net.
+     */
     const RESV: Record<string, string> = { qib: 'QIB', hni: 'HNI (Big)', hni2: 'HNI (Small)', retail: 'Retail' };
+    const net = cardResvToNet(parsed.reservation as any);
     for (const [k, label] of Object.entries(RESV)) {
-      const v = parsed.reservation?.[k];
+      const raw = parsed.reservation?.[k];
+      const v = (net.resv as any)[k];
       if (v == null) continue;
       out.push({
-        key: `pct-${k}`, label: `${label} %`,
-        parsed: `${v}%`, current: fmt(current[`pct_${k}`]),
+        key: `pct-${k}`, label: `${label} % of net offer`,
+        parsed: net.rescaled && raw !== v ? `${v}% (card ${raw}% of whole issue)` : `${v}%`, current: fmt(current[`pct_${k}`]),
         same: sameValue(v, current[`pct_${k}`]),
         apply: { [`pct_${k}`]: String(v) },
       });
