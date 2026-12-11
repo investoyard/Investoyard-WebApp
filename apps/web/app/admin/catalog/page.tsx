@@ -380,6 +380,7 @@ export default function AdminCatalog() {
                         <span className="row-actions">
                           <a className="icon-btn" href={`/admin/catalog/view?id=${i.id}`} title="View details"><Icon name="eye" size={14} /></a>
                           <a className="icon-btn" href={`/admin/catalog/edit?id=${i.id}`} title="Edit"><Icon name="edit" size={14} /></a>
+                          {operatorCan(me, 'campaign.view') && <a className="icon-btn" href={`/admin/campaigns/ipo?symbol=${encodeURIComponent(i.symbol)}`} title="Campaign"><Icon name="sparkle" size={14} /></a>}
                           <button className="icon-btn" onClick={() => openGmp(i)} title="GMP & Listing"><Icon name="trending" size={14} /></button>
                           <RowMenu>
                             <button className="danger" disabled={busy} onClick={() => askDelete(i)}><Icon name="trash" size={15} /> Delete IPO</button>

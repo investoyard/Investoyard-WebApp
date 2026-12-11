@@ -8442,3 +8442,19 @@ a.db-ipo:hover { color: var(--brand); text-decoration: underline; }
 .cmp-checklist label { display: flex; gap: 9px; align-items: flex-start; }
 .cmp-checklist input { margin-top: 3px; }
 .cmp-native { border-top: 1px solid var(--border); padding-top: 8px; font-weight: 600; }
+.cmp-between { justify-content: space-between; }
+.cmp-nw { white-space: nowrap; }
+.cmp-ghost { display: inline-block; margin-left: 6px; font-size: 10.5px; font-weight: 700; text-transform: uppercase; color: var(--text-muted); background: var(--bg-2); padding: 1px 6px; border-radius: var(--pill); }
+.cmp-factgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 12px 18px; margin: 0; }
+.cmp-factgrid dt { font-size: 12px; color: var(--text-muted); }
+.cmp-factgrid dd { margin: 2px 0 0; font-size: 14px; font-weight: 600; }
+.cmp-facts { margin-bottom: 14px; }
+.cmp-planpick { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 8px; }
+.cmp-planopt { display: grid; gap: 4px; border: 1px solid var(--border); border-radius: var(--r); padding: 10px 12px; cursor: pointer; }
+.cmp-planopt.on { border-color: var(--brand); background: var(--brand-50); }
+.cmp-planopt input { position: absolute; opacity: 0; pointer-events: none; }
+.cmp-hl { margin-bottom: 6px; }
+.cmp-head-right { margin-left: auto; display: inline-flex; gap: 12px; align-items: center; }
+.cmp-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 13px; padding-top: 0; }
+.cmp-cal .cmp-dayrow td { background: var(--bg-2); font-weight: 700; font-size: 12.5px; padding-top: 7px; padding-bottom: 7px; }
+.cmp-planopt { position: relative; }

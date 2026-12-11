@@ -26,7 +26,7 @@ import { CampaignSettingsEditor } from '@/components/admin/CampaignSettingsEdito
 import * as api from '@/lib/tenants-admin';
 import type { CampaignPlanRow, CampaignTemplateDetail, CampaignTemplateRow } from '@/lib/tenants-admin';
 
-type Tab = 'plans' | 'templates';
+type Tab = 'ipos' | 'plans' | 'templates';
 type Push = (text: string, tone?: 'ok' | 'err') => void;
 const when = (d?: string | null) => (d ? new Date(d).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—');
 const tierClass = (key: string) => (key === 'silver' ? 'cmp-silver' : key === 'gold' ? 'cmp-gold' : key === 'platinum' ? 'cmp-plat' : '');
@@ -34,21 +34,65 @@ const tierClass = (key: string) => (key === 'silver' ? 'cmp-silver' : key === 'g
 export default function CampaignsAdmin() {
   const me = useOperator();
   const toast = useToast();
-  const [tab, setTab] = useState<Tab>('plans');
+  const [tab, setTab] = useState<Tab>('ipos');
   if (!operatorCan(me, 'campaign.view')) return <NoAccess />;
   const canEdit = operatorCan(me, 'campaign.templates');
   return (
     <div>
-      <PageHead title="Campaigns" sub="Social media posts for each IPO, built from its data: plans, and the templates compliance approves." />
+      <PageHead title="Campaigns" sub="Social media posts for each IPO, built from its data." />
       <div className="seg" role="tablist" style={{ marginBottom: 16 }}>
-        {([['plans', 'Plans'], ['templates', 'Templates']] as [Tab, string][]).map(([k, l]) => (
+        {([['ipos', 'IPOs'], ['plans', 'Plans'], ['templates', 'Templates']] as [Tab, string][]).map(([k, l]) => (
           <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>{l}</button>
         ))}
       </div>
+      {tab === 'ipos' && <IposView push={toast.push} />}
       {tab === 'plans' && <PlansView canEdit={canEdit} push={toast.push} />}
       {tab === 'templates' && <TemplatesView canEdit={canEdit} meId={me?.id ?? ''} push={toast.push} />}
       <Toasts toasts={toast.toasts} />
     </div>
+  );
+}
+
+/* ── IPOs ──────────────────────────────────────────────────────────────── */
+
+function IposView({ push }: { push: Push }) {
+  const [rows, setRows] = useState<api.CampaignListRow[] | null>(null);
+  const [q, setQ] = useState('');
+  useEffect(() => { api.fetchCampaigns().then(setRows).catch((e) => push(e.message, 'err')); }, [push]);
+  if (!rows) return <Loader />;
+  const shown = rows.filter((r) => !q || `${r.symbol} ${r.name}`.toLowerCase().includes(q.toLowerCase()));
+  const d = (x: string | null) => (x ? new Date(`${x}T00:00:00Z`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' }) : '—');
+  return (
+    <>
+      <div className="filter-row">
+        <div className="field" style={{ minWidth: 260 }}><label>Search</label><input className="input" value={q} placeholder="Symbol or name" onChange={(e) => setQ(e.target.value)} /></div>
+      </div>
+      <div className="card">
+        <div className="card-head"><h3>IPOs</h3><span className="count-badge">{shown.length}</span></div>
+        <div style={{ overflowX: 'auto' }}>
+          <table className="table">
+            <thead><tr><th>IPO</th><th>Board</th><th>Bidding</th><th>Campaign</th><th>Posts</th><th>Next post</th><th /></tr></thead>
+            <tbody>
+              {shown.map((r) => {
+                const c = r.campaign;
+                const n = (k: string) => c?.counts[k] ?? 0;
+                return (
+                  <tr key={r.ipoId}>
+                    <td><b>{r.symbol}</b> <span className="cmp-muted">{r.name}</span>{r.hidden && <span className="cmp-ghost">hidden</span>}</td>
+                    <td>{r.type === 'sme' ? 'SME' : 'Mainboard'}</td>
+                    <td className="cmp-nw">{d(r.openDate)} – {d(r.closeDate)}</td>
+                    <td>{!c ? <span className="cmp-muted">Not set up</span> : !c.enabled ? <span className="st mut">Off</span> : <span className={`cmp-tier ${tierClass(c.planKey)}`}>{c.planKey}</span>}</td>
+                    <td className="cmp-small">{c?.enabled ? <>{n('scheduled')} ready · {n('waiting_template')} awaiting template · {n('needs_data')} need data</> : '—'}</td>
+                    <td className="cmp-nw cmp-small">{c?.nextDue ? new Date(c.nextDue).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : '—'}</td>
+                    <td><a className="btn btn-ghost btn-sm" href={`/admin/campaigns/ipo?symbol=${encodeURIComponent(r.symbol)}`}>{c ? 'Open' : 'Set up'}</a></td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </>
   );
 }
 

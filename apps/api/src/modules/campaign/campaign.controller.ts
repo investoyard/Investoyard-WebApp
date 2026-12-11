@@ -5,6 +5,7 @@ import { PermissionsGuard } from '../../common/permissions.guard';
 import { RequirePermissions } from '../../common/require-permissions.decorator';
 import { SuperadminGuard } from '../../common/superadmin.guard';
 import { CampaignService } from './campaign.service';
+import { CampaignBuildService } from './campaign-build.service';
 
 export class CampaignPlanUpdateDto {
   @IsString() @MaxLength(40) key!: string;
@@ -34,17 +35,46 @@ export class CampaignTemplateRejectDto {
   @IsString() @MaxLength(2000) note!: string;
 }
 
+export class CampaignSaveDto {
+  @IsString() @MaxLength(60) ipoId!: string;
+  @IsBoolean() enabled!: boolean;
+  @IsString() @MaxLength(40) planKey!: string;
+  /** settings that differ from the plan; checked in full by the service */
+  @IsOptional() @IsObject() overrides?: Record<string, unknown> | null;
+  @IsOptional() @IsObject() content?: Record<string, unknown>;
+}
+
 /**
  * IPO Campaign Module (2026-12-11). Investoyard's own team only: every route
  * needs scope "all" (SuperadminGuard) plus its campaign permission, so a
  * partner role can never reach it whatever it is given.
  *   campaign.view       read
+ *   campaign.prepare    set up an IPO's campaign, rebuild its posts
  *   campaign.templates  edit plans and templates
  */
 @Controller('admin/campaigns')
 @UseGuards(JwtAuthGuard, PermissionsGuard, SuperadminGuard)
 export class CampaignController {
-  constructor(private readonly svc: CampaignService) {}
+  constructor(private readonly svc: CampaignService, private readonly build: CampaignBuildService) {}
+
+  @Get()
+  @RequirePermissions('campaign.view')
+  list() { return this.build.list(); }
+
+  @Get('ipo')
+  @RequirePermissions('campaign.view')
+  ipo(@Query('symbol') symbol: string) { return this.build.detail(String(symbol ?? '').trim().toUpperCase()); }
+
+  @Post('save')
+  @RequirePermissions('campaign.prepare')
+  save(@Req() req: any, @Body() dto: CampaignSaveDto) { return this.build.save(req.user?.sub, dto as any); }
+
+  @Post('rebuild')
+  @RequirePermissions('campaign.prepare')
+  async rebuild(@Req() req: any, @Body() dto: { campaignId?: string }) {
+    const id = String(dto?.campaignId ?? '');
+    return this.build.rebuild(id, req.user?.sub ?? null, await this.build.nameOf(req.user?.sub));
+  }
 
   @Get('plans')
   @RequirePermissions('campaign.view')

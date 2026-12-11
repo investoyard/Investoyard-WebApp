@@ -1,0 +1,385 @@
+import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { createHash } from 'crypto';
+import {
+  CAMPAIGN_LIVE_KEYS, campaignSettingsProblems, campaignSlots, campaignTargets, campaignValues, fillCampaignText,
+  htmlListItems, htmlText, mergeCampaignSettings, suggestHighlights,
+  type CampaignContent, type CampaignIpoFacts, type CampaignSettings,
+} from '@investoyard/shared-types';
+import { PrismaService } from '../../prisma/prisma.service';
+import { tenantContext } from '../../common/tenant-context';
+
+const SITE_ORIGIN = process.env.SITE_ORIGIN || 'https://investoyard.com';
+/** How often enabled campaigns are checked for changed IPO facts, plans or templates. */
+const TICK_MS = 5 * 60_000;
+/** Post statuses a rebuild must never overwrite. */
+const DONE = new Set(['posted', 'exported']);
+
+export interface CampaignSaveInput {
+  ipoId: string;
+  enabled: boolean;
+  planKey: string;
+  overrides?: Partial<CampaignSettings> | null;
+  content?: CampaignContent;
+}
+
+const day = (d: unknown): string | null => {
+  if (!d) return null;
+  if (d instanceof Date) return Number.isFinite(d.getTime()) ? d.toISOString().slice(0, 10) : null;
+  const s = String(d);
+  return /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : null;
+};
+/** JSON with keys sorted: Postgres stores jsonb with its own key order, so a
+ *  plain JSON.stringify comparison reports every stored object as changed. */
+const stable = (v: unknown): string => JSON.stringify(v, (_k, x) => (x && typeof x === 'object' && !Array.isArray(x)
+  ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x));
+const numOr = (v: unknown): number | null => {
+  const n = Number(String(v ?? '').replace(/[^\d.]/g, ''));
+  return Number.isFinite(n) && n > 0 ? n : null;
+};
+
+/**
+ * IPO Campaign Module, step 3: each IPO's campaign and its post calendar.
+ *
+ * A rebuild turns the IPO's facts, the campaign's settings and content, and
+ * the templates into CampaignPost rows. It runs when a campaign is saved, on
+ * "Rebuild now", and every 5 minutes for enabled campaigns whose inputs
+ * changed (an IPO date edited, a plan changed, a template approved). It only
+ * READS the IPO record.
+ */
+@Injectable()
+export class CampaignBuildService implements OnModuleInit, OnModuleDestroy {
+  private readonly log = new Logger('Campaign');
+  private timer?: NodeJS.Timeout;
+  private running = false;
+
+  constructor(private prisma: PrismaService) {}
+
+  private db(): any { return this.prisma as any; }
+  private run<T>(fn: () => Promise<T>): Promise<T> { return tenantContext.runUnscoped(fn); }
+
+  onModuleInit() {
+    if (process.env.CAMPAIGN_JOBS_DISABLED === 'true') return;
+    this.timer = setInterval(() => this.tick().catch((e) => this.log.warn(e.message)), TICK_MS);
+    this.timer.unref();
+  }
+  onModuleDestroy() { if (this.timer) clearInterval(this.timer); }
+
+  /** Rebuild every enabled campaign whose inputs changed since its last build. */
+  async tick() {
+    if (this.running) return;
+    this.running = true;
+    try {
+      const rows: any[] = await this.run(() => this.db().campaign.findMany({ where: { enabled: true }, select: { id: true, ipoId: true, builtFrom: true } }));
+      for (const r of rows) {
+        try {
+          const inputs = await this.inputs(r.id);
+          if (!inputs) continue;
+          if (inputs.listingPast) continue;
+          if ((r.builtFrom as any)?.hash !== inputs.hash) await this.rebuild(r.id, null, null);
+        } catch (e: any) { this.log.warn(`campaign ${r.id}: ${e.message}`); }
+      }
+    } finally { this.running = false; }
+  }
+
+  /* ── facts ─────────────────────────────────────────────────────────── */
+
+  /** The facts the calendar and texts are built from, read off the IPO record. */
+  async facts(ipo: any): Promise<CampaignIpoFacts> {
+    const x = ipo.extra ?? {};
+    const close = day(ipo.closeDate);
+    const exClose = typeof x.closeDate === 'string' ? x.closeDate : '';
+    const closeTime = close && exClose.slice(0, 10) === close && /T\d{2}:\d{2}/.test(exClose) ? exClose.slice(11, 16) : '17:00';
+    let registrarLink: string | null = typeof x.registrarUrl === 'string' && x.registrarUrl.trim() ? x.registrarUrl.trim() : null;
+    if (!registrarLink && ipo.registrar) {
+      const reg: any = await this.run(() => this.prisma.registrar.findFirst({
+        where: { name: { equals: String(ipo.registrar).trim(), mode: 'insensitive' } }, select: { allotmentUrl: true },
+      })).catch(() => null);
+      registrarLink = reg?.allotmentUrl || null;
+    }
+    const cr = numOr(x.issueSizeCr) ?? (numOr(ipo.issueSize) ? Number(ipo.issueSize) / 1e7 : null);
+    return {
+      symbol: ipo.symbol, slug: ipo.slug, name: ipo.name, type: ipo.type, exchanges: ipo.exchanges ?? [],
+      openDate: day(ipo.openDate), closeDate: close, closeTime,
+      allotmentDate: day(ipo.allotmentDate), refundDate: day(x.refundDate), dematDate: day(x.dematDate), listingDate: day(ipo.listingDate),
+      upiCutoff: typeof x.upiMandateCutoff === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(x.upiMandateCutoff) ? x.upiMandateCutoff.slice(0, 16) : null,
+      priceBandMin: numOr(ipo.priceBandMin), priceBandMax: numOr(ipo.priceBandMax), lotSize: ipo.lotSize ?? null,
+      issueSizeLabel: cr ? `₹${cr.toLocaleString('en-IN', { maximumFractionDigits: 2 })} Cr` : null,
+      registrar: ipo.registrar ?? null, registrarLink,
+      finalIssuePrice: numOr(x.finalIssuePrice), nseListingPrice: numOr(x.nseListingPrice), bseListingPrice: numOr(x.bseListingPrice),
+      description: htmlText(x.companyDescription) || null,
+      strengths: htmlListItems(x.companyStrength),
+    };
+  }
+
+  private async templates() {
+    const rows: any[] = await this.run(() => this.db().campaignTemplate.findMany({
+      where: { status: { in: ['approved', 'draft'] } }, orderBy: [{ stageKey: 'asc' }, { version: 'desc' }],
+    }));
+    const approved = new Map<string, any>();
+    const newest = new Map<string, any>();
+    for (const r of rows) {
+      if (!newest.has(r.stageKey)) newest.set(r.stageKey, r);
+      if (r.status === 'approved' && !approved.has(r.stageKey)) approved.set(r.stageKey, r);
+    }
+    return { approved, newest };
+  }
+
+  private async ghostOn(): Promise<boolean> {
+    const row: any = await this.run(() => this.db().campaignSetting.findUnique({ where: { key: 'ghost' } }));
+    return !!(row?.value as any)?.on;
+  }
+
+  /** Everything a build depends on, and a hash of it so the job can tell when to rebuild. */
+  async inputs(campaignId: string) {
+    const c: any = await this.run(() => this.db().campaign.findUnique({ where: { id: campaignId } }));
+    if (!c) return null;
+    const ipo: any = await this.run(() => this.prisma.ipo.findUnique({ where: { id: c.ipoId } }));
+    if (!ipo) return null;
+    const plan: any = await this.run(() => this.db().campaignPlan.findUnique({ where: { key: c.planKey } }));
+    if (!plan) throw new BadRequestException(`Plan "${c.planKey}" does not exist.`);
+    const settings = mergeCampaignSettings(plan.settings as CampaignSettings, c.overrides as any);
+    const facts = await this.facts(ipo);
+    const tpl = await this.templates();
+    const shared = (tpl.approved.get('_shared') ?? tpl.newest.get('_shared'))?.content ?? {};
+    const ghost = await this.ghostOn();
+    const content = (c.content ?? {}) as CampaignContent;
+    const tplIds = [...tpl.newest.values()].map((t) => `${t.id}:${t.status}`).sort();
+    const hash = createHash('sha1').update(JSON.stringify({ facts, settings, content, tplIds, ghost, enabled: c.enabled })).digest('hex');
+    const today = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+    const listingPast = !!facts.listingDate && facts.listingDate < new Date(Date.parse(`${today}T00:00:00Z`) - 3 * 86400_000).toISOString().slice(0, 10);
+    return { campaign: c, ipo, plan, settings, facts, tpl, shared, ghost, content, hash, listingPast };
+  }
+
+  /* ── build ─────────────────────────────────────────────────────────── */
+
+  /** The posts a campaign should have now. */
+  desired(inp: NonNullable<Awaited<ReturnType<CampaignBuildService['inputs']>>>) {
+    const { settings, facts, content, tpl, shared, ghost } = inp;
+    const cal = campaignSlots(facts, content, settings);
+    const posts: any[] = [];
+    for (const slot of cal.slots) {
+      const t = tpl.approved.get(slot.stageKey) ?? tpl.newest.get(slot.stageKey);
+      const values = campaignValues(facts, content, SITE_ORIGIN, slot);
+      const dueAt = new Date(`${slot.date}T${slot.time}:00+05:30`);
+      const timing = (t?.timing ?? {}) as any;
+      const modes: ('brand' | 'ghost')[] = ['brand'];
+      if (settings.ghost && ghost && t?.content?.ghost && (!timing.modes || timing.modes.includes('ghost'))) modes.push('ghost');
+      for (const mode of modes) {
+        const targets = t ? campaignTargets(settings, t.content?.[mode], timing.platforms) : [];
+        if (!t) {
+          posts.push({ slot, mode, platform: settings.platforms[0] ?? 'instagram', lang: 'en', dueAt, templateId: null, text: '', status: 'needs_template', missing: [], kind: slot.kind });
+          continue;
+        }
+        for (const tg of targets) {
+          const filled = fillCampaignText(t.content[mode][tg.format], values, shared);
+          const dataMissing = filled.missing.filter((k) => !CAMPAIGN_LIVE_KEYS.has(k));
+          const liveMissing = filled.missing.filter((k) => CAMPAIGN_LIVE_KEYS.has(k));
+          const status = dataMissing.length ? 'needs_data'
+            : t.status !== 'approved' ? 'waiting_template'
+              : liveMissing.length ? 'awaiting_figures'
+                : 'scheduled';
+          // Ghost posts go 15 minutes after their Brand post
+          const due = mode === 'ghost' ? new Date(dueAt.getTime() + 15 * 60_000) : dueAt;
+          posts.push({ slot, mode, platform: tg.platform, lang: tg.lang, dueAt: due, templateId: t.id, text: filled.text, status, missing: filled.missing, kind: slot.kind, templateApproved: t.status === 'approved' });
+        }
+      }
+    }
+    return { posts, skipped: cal.skipped, bidDays: cal.bidDays };
+  }
+
+  /**
+   * Rebuild a campaign's posts. Posts already posted are never changed (a
+   * change after posting is flagged on the post instead); posts the calendar no
+   * longer has are cancelled; a post whose text staff edited keeps its text.
+   * A new post whose time has already passed is created as "past".
+   */
+  async rebuild(campaignId: string, actorId: string | null, actorName: string | null) {
+    const inp = await this.inputs(campaignId);
+    if (!inp) throw new NotFoundException('No such campaign.');
+    const want = inp.campaign.enabled ? this.desired(inp).posts : [];
+    const key = (p: { slot?: any; slotKey?: string; mode: string; platform: string; lang: string }) => `${p.slot?.slotKey ?? p.slotKey}|${p.mode}|${p.platform}|${p.lang}`;
+    const now = Date.now();
+    const counts = { created: 0, updated: 0, cancelled: 0, unchanged: 0 };
+    await this.run(() => this.prisma.$transaction(async (tx: any) => {
+      await tx.$executeRawUnsafe(`SELECT pg_advisory_xact_lock(hashtext($1))`, `campaign:${campaignId}`);
+      const existing: any[] = await tx.campaignPost.findMany({ where: { campaignId } });
+      const byKey = new Map(existing.map((e) => [key(e), e]));
+      const seen = new Set<string>();
+      for (const p of want) {
+        const k = key(p);
+        seen.add(k);
+        const e = byKey.get(k);
+        const data = {
+          stageKey: p.slot.stageKey, dayNo: p.slot.dayNo ?? null, dueAt: p.dueAt, kind: p.kind,
+          templateId: p.templateId,
+          data: { label: p.slot.label, postType: p.slot.postType, missing: p.missing } as any,
+        };
+        if (!e) {
+          await tx.campaignPost.create({
+            data: {
+              ...data, campaignId, slotKey: p.slot.slotKey, mode: p.mode, platform: p.platform, lang: p.lang,
+              text: p.text, status: p.dueAt.getTime() < now ? 'past' : p.status,
+            },
+          });
+          counts.created++;
+          continue;
+        }
+        if (DONE.has(e.status)) {
+          const changed = e.text !== p.text || new Date(e.dueAt).getTime() !== p.dueAt.getTime();
+          if (changed && !(e.checks as any)?.changedAfterPost) {
+            await tx.campaignPost.update({ where: { id: e.id }, data: { checks: { ...(e.checks ?? {}), changedAfterPost: true } } });
+            counts.updated++;
+          } else counts.unchanged++;
+          continue;
+        }
+        const text = e.edited ? e.text : p.text;
+        const status = e.status === 'past' && new Date(e.dueAt).getTime() === p.dueAt.getTime() ? 'past' : p.status;
+        const same = e.text === text && e.status === status && new Date(e.dueAt).getTime() === p.dueAt.getTime() && e.templateId === p.templateId
+          && stable(e.data) === stable(data.data);
+        if (same) { counts.unchanged++; continue; }
+        await tx.campaignPost.update({ where: { id: e.id }, data: { ...data, text, status } });
+        counts.updated++;
+      }
+      for (const e of existing) {
+        if (seen.has(key(e)) || DONE.has(e.status) || e.status === 'cancelled') continue;
+        await tx.campaignPost.update({ where: { id: e.id }, data: { status: 'cancelled' } });
+        counts.cancelled++;
+      }
+      await tx.campaign.update({ where: { id: campaignId }, data: { builtFrom: { hash: inp.hash } as any, builtAt: new Date() } });
+    }, { timeout: 60_000 }));
+    await this.run(() => this.db().campaignLog.create({
+      data: { campaignId, action: 'rebuild', actorId, actorName, detail: counts as any },
+    })).catch(() => { /* best effort */ });
+    return counts;
+  }
+
+  /* ── campaigns ─────────────────────────────────────────────────────── */
+
+  /** IPOs worth a campaign now (open, upcoming, recently closed or listed) plus any with a campaign. */
+  async list() {
+    const since = new Date(Date.now() - 30 * 86400_000);
+    const camps: any[] = await this.run(() => this.db().campaign.findMany({ select: { id: true, ipoId: true, enabled: true, planKey: true, builtAt: true } }));
+    const campByIpo = new Map(camps.map((c) => [c.ipoId, c]));
+    const ipos: any[] = await this.run(() => this.prisma.ipo.findMany({
+      where: {
+        OR: [
+          { id: { in: camps.map((c) => c.ipoId) } },
+          { openDate: { gte: since } }, { closeDate: { gte: since } }, { listingDate: { gte: since } },
+          { AND: [{ openDate: null }, { createdAt: { gte: new Date(Date.now() - 120 * 86400_000) } }] },
+        ],
+      },
+      select: { id: true, symbol: true, name: true, type: true, openDate: true, closeDate: true, listingDate: true, hidden: true },
+      orderBy: [{ openDate: { sort: 'desc', nulls: 'first' } }],
+      take: 300,
+    }));
+    const groups: any[] = camps.length ? await this.run(() => this.db().campaignPost.groupBy({
+      by: ['campaignId', 'status'], where: { campaignId: { in: camps.map((c) => c.id) } }, _count: { _all: true },
+    })) : [];
+    const nexts: any[] = camps.length ? await this.run(() => this.db().campaignPost.groupBy({
+      by: ['campaignId'], where: { campaignId: { in: camps.map((c) => c.id) }, dueAt: { gte: new Date() }, status: { notIn: ['cancelled', 'past', 'posted'] } }, _min: { dueAt: true },
+    })) : [];
+    const countsBy = new Map<string, Record<string, number>>();
+    for (const g of groups) {
+      const m = countsBy.get(g.campaignId) ?? {};
+      m[g.status] = g._count._all;
+      countsBy.set(g.campaignId, m);
+    }
+    const nextBy = new Map(nexts.map((n) => [n.campaignId, n._min.dueAt]));
+    return ipos.map((i) => {
+      const c = campByIpo.get(i.id);
+      return {
+        ipoId: i.id, symbol: i.symbol, name: i.name, type: i.type, hidden: i.hidden,
+        openDate: day(i.openDate), closeDate: day(i.closeDate), listingDate: day(i.listingDate),
+        campaign: c ? { id: c.id, enabled: c.enabled, planKey: c.planKey, builtAt: c.builtAt, counts: countsBy.get(c.id) ?? {}, nextDue: nextBy.get(c.id) ?? null } : null,
+      };
+    });
+  }
+
+  /** One IPO's campaign page: facts, campaign (or a suggestion), plans, posts and what could not be scheduled. */
+  async detail(symbol: string) {
+    const ipo: any = await this.run(() => this.prisma.ipo.findUnique({ where: { symbol } }));
+    if (!ipo) throw new NotFoundException('No such IPO.');
+    const facts = await this.facts(ipo);
+    const plans: any[] = await this.run(() => this.db().campaignPlan.findMany({ orderBy: { rank: 'asc' } }));
+    const c: any = await this.run(() => this.db().campaign.findUnique({ where: { ipoId: ipo.id } }));
+    const total: any = await this.run(() => this.prisma.ipoSubscription.findFirst({ where: { ipoId: ipo.id, category: 'total' }, select: { timesSubscribed: true } }));
+    const demand = { total: total ? Number(total.timesSubscribed) : null, asOf: ipo.subscriptionAsOf };
+    const suggestion = {
+      planKey: ipo.type === 'sme' ? 'silver' : 'gold',
+      content: { highlights: suggestHighlights(facts), highlightsGu: [], brandLink: '' } as CampaignContent,
+    };
+    if (!c) return { ipo: { id: ipo.id, symbol: ipo.symbol, name: ipo.name, type: ipo.type, hidden: ipo.hidden }, facts, plans, campaign: null, suggestion, demand, posts: [], skipped: [], bidDays: [] };
+    const inp = await this.inputs(c.id);
+    const plan = this.desired(inp!);
+    const posts: any[] = await this.run(() => this.db().campaignPost.findMany({
+      where: { campaignId: c.id }, orderBy: [{ dueAt: 'asc' }, { mode: 'asc' }, { platform: 'asc' }, { lang: 'asc' }],
+      select: { id: true, slotKey: true, stageKey: true, dayNo: true, dueAt: true, mode: true, platform: true, lang: true, kind: true, templateId: true, text: true, status: true, edited: true, data: true, checks: true, postedAt: true, postedByName: true },
+    }));
+    return {
+      ipo: { id: ipo.id, symbol: ipo.symbol, name: ipo.name, type: ipo.type, hidden: ipo.hidden },
+      facts, plans, campaign: c, suggestion, demand, posts, skipped: plan.skipped, bidDays: plan.bidDays,
+      stale: (c.builtFrom as any)?.hash !== inp!.hash,
+    };
+  }
+
+  /** Create or update an IPO's campaign, then rebuild its posts. */
+  async nameOf(actorId?: string): Promise<string | null> {
+    if (!actorId) return null;
+    const u: any = await this.run(() => this.prisma.user.findUnique({ where: { id: actorId }, select: { name: true, username: true } }));
+    return u?.name || u?.username || null;
+  }
+
+  async save(actorId: string | undefined, input: CampaignSaveInput) {
+    const actorName = await this.nameOf(actorId);
+    const ipo: any = await this.run(() => this.prisma.ipo.findUnique({ where: { id: input.ipoId }, select: { id: true, symbol: true } }));
+    if (!ipo) throw new NotFoundException('No such IPO.');
+    const plan: any = await this.run(() => this.db().campaignPlan.findUnique({ where: { key: input.planKey } }));
+    if (!plan) throw new BadRequestException('Choose a plan.');
+    const overrides = input.overrides && Object.keys(input.overrides).length ? input.overrides : null;
+    const problems = campaignSettingsProblems(mergeCampaignSettings(plan.settings as CampaignSettings, overrides as any));
+    const content = cleanContent(input.content ?? {});
+    problems.push(...contentProblems(content));
+    if (problems.length) throw new BadRequestException({ message: `The campaign was not saved: ${problems[0]}`, problems });
+    const row: any = await this.run(() => this.db().campaign.upsert({
+      where: { ipoId: ipo.id },
+      create: { ipoId: ipo.id, enabled: !!input.enabled, planKey: input.planKey, overrides: overrides as any, content: content as any, createdById: actorId ?? null, createdByName: actorName, updatedById: actorId ?? null, updatedByName: actorName },
+      update: { enabled: !!input.enabled, planKey: input.planKey, overrides: (overrides ?? null) as any, content: content as any, updatedById: actorId ?? null, updatedByName: actorName },
+    }));
+    await this.run(() => this.db().campaignLog.create({
+      data: { campaignId: row.id, action: 'campaign.save', actorId: actorId ?? null, actorName, detail: { enabled: row.enabled, planKey: row.planKey, custom: !!overrides } as any },
+    })).catch(() => { /* best effort */ });
+    await this.run(() => this.prisma.auditLog.create({
+      data: { action: 'campaign.save', actorId: actorId ?? null, targetType: 'campaign', targetId: row.id, targetLabel: ipo.symbol, detail: { enabled: row.enabled, planKey: row.planKey } as any },
+    })).catch(() => { /* best effort */ });
+    const counts = await this.rebuild(row.id, actorId ?? null, actorName);
+    return { campaign: row, counts };
+  }
+}
+
+const ISO = /^\d{4}-\d{2}-\d{2}$/;
+function cleanContent(c: any): CampaignContent {
+  const list = (v: any) => (Array.isArray(v) ? v.map((x) => String(x ?? '').trim()).slice(0, 3) : []);
+  const str = (v: any, max: number) => String(v ?? '').trim().slice(0, max);
+  const out: CampaignContent = {
+    highlights: list(c.highlights), highlightsGu: list(c.highlightsGu),
+    hashtags: str(c.hashtags, 300), rhpDate: str(c.rhpDate, 10), priceBandDate: str(c.priceBandDate, 10),
+    filingDate: str(c.filingDate, 10), brandLink: str(c.brandLink, 300),
+  };
+  if (['drhp', 'sebi_observations', 'exchange_approval'].includes(c.filingEvent)) out.filingEvent = c.filingEvent;
+  for (const k of Object.keys(out) as (keyof CampaignContent)[]) {
+    const v: any = out[k];
+    if (v === '' || (Array.isArray(v) && !v.some(Boolean))) delete out[k];
+  }
+  return out;
+}
+function contentProblems(c: CampaignContent): string[] {
+  const out: string[] = [];
+  for (const [k, label] of [['rhpDate', 'RHP date'], ['priceBandDate', 'Price-band announcement date'], ['filingDate', 'DRHP / SEBI event date']] as const) {
+    const v = c[k];
+    if (v && !ISO.test(v)) out.push(`${label} must be a date.`);
+  }
+  if (c.brandLink && !/^https:\/\/[^\s]+$/.test(c.brandLink)) out.push('The Brand link must start with https://.');
+  if (c.filingDate && !c.filingEvent) out.push('Choose what happened on the DRHP / SEBI date.');
+  for (const h of [...(c.highlights ?? []), ...(c.highlightsGu ?? [])]) if (h.length > 160) out.push('Keep each highlight under 160 characters.');
+  return out;
+}

@@ -2183,3 +2183,33 @@ export const approveCampaignTemplate = (b: { id: string; checklist: string[]; na
   postJ<CampaignTemplateRow>('/admin/campaigns/templates/approve', b);
 export const rejectCampaignTemplate = (b: { id: string; note: string }) =>
   postJ<CampaignTemplateRow>('/admin/campaigns/templates/reject', b);
+
+export interface CampaignListRow {
+  ipoId: string; symbol: string; name: string; type: string; hidden: boolean;
+  openDate: string | null; closeDate: string | null; listingDate: string | null;
+  campaign: { id: string; enabled: boolean; planKey: string; builtAt: string | null; counts: Record<string, number>; nextDue: string | null } | null;
+}
+export interface CampaignPostRow {
+  id: string; slotKey: string; stageKey: string; dayNo: number | null; dueAt: string; mode: 'brand' | 'ghost';
+  platform: string; lang: string; kind: string; templateId: string | null; text: string; status: string; edited: boolean;
+  data: { label?: string; postType?: string; missing?: string[] } | null; checks: Record<string, unknown> | null;
+  postedAt: string | null; postedByName: string | null;
+}
+export interface CampaignDetail {
+  ipo: { id: string; symbol: string; name: string; type: string; hidden: boolean };
+  facts: import('@investoyard/shared-types').CampaignIpoFacts;
+  plans: CampaignPlanRow[];
+  campaign: { id: string; enabled: boolean; planKey: string; overrides: Record<string, unknown> | null; content: import('@investoyard/shared-types').CampaignContent | null; builtAt: string | null; updatedByName: string | null; updatedAt: string } | null;
+  suggestion: { planKey: string; content: import('@investoyard/shared-types').CampaignContent };
+  demand: { total: number | null; asOf: string | null };
+  posts: CampaignPostRow[];
+  skipped: { postType: string; label: string; reason: string }[];
+  bidDays: string[];
+  stale?: boolean;
+}
+export const fetchCampaigns = () => authed<CampaignListRow[]>(`${API}/admin/campaigns`, { method: 'GET' });
+export const fetchCampaign = (symbol: string) => authed<CampaignDetail>(`${API}/admin/campaigns/ipo?symbol=${encodeURIComponent(symbol)}`, { method: 'GET' });
+export const saveCampaign = (b: { ipoId: string; enabled: boolean; planKey: string; overrides?: unknown; content?: unknown }) =>
+  postJ<{ campaign: unknown; counts: { created: number; updated: number; cancelled: number; unchanged: number } }>('/admin/campaigns/save', b);
+export const rebuildCampaign = (campaignId: string) =>
+  postJ<{ created: number; updated: number; cancelled: number; unchanged: number }>('/admin/campaigns/rebuild', { campaignId });
