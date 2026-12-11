@@ -8298,3 +8298,88 @@ a.db-ipo:hover { color: var(--brand); text-decoration: underline; }
 /* Admin → Series (2026-12-10): number columns read right-aligned in tabular figures. */
 .ser-tbl th.num, .ser-tbl td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ser-tbl td.mono { font-variant-numeric: tabular-nums; }
+
+/* Admin → Series → the "Given" grid (2026-12-11): one row per email, details on
+   expand. Prefix sga- (series given allocations). */
+.sga-empty { padding: 18px 20px; color: var(--text-muted); font-size: 13.5px; }
+.sga-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; padding: 12px 18px; border-bottom: 1px solid var(--border); }
+.sga-bar .seg button:disabled { opacity: .45; cursor: default; }
+.sga-n { font-variant-numeric: tabular-nums; opacity: .7; margin-left: 3px; font-weight: 600; }
+.sga-search { width: 300px; max-width: 100%; }
+.sga-people { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 18px 12px; border-bottom: 1px solid var(--border); background: var(--surface-2); }
+.sga-person { display: inline-flex; align-items: center; gap: 7px; padding: 5px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); font-size: 12.5px; }
+.sga-person b { font-weight: 650; color: var(--text); }
+.sga-person-n { color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sga-tag { display: inline-block; font-size: 10.5px; font-weight: 700; letter-spacing: .02em; padding: 2px 7px; border-radius: 6px; background: var(--bg-2); color: var(--text-muted); white-space: nowrap; }
+.sga-tag.partner { background: var(--brand-50); color: var(--brand-500); }
+.sga-wrap { overflow-x: auto; }
+.sga-tbl { min-width: 760px; }
+.sga-tbl tbody td { vertical-align: top; padding-top: 12px; padding-bottom: 12px; }
+.sga-tbl th.num, .sga-tbl td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sga-tbl .sga-chev-h { width: 34px; padding-right: 0; }
+.sga-row { cursor: pointer; }
+.sga-row:hover > td { background: var(--surface-2); }
+.sga-row.open > td { background: var(--brand-50); border-bottom-color: transparent; }
+.sga-row.gone .sga-who b, .sga-row.gone .sga-date { color: var(--text-muted); }
+.sga-chev { width: 34px; padding-right: 0 !important; }
+.sga-chev button { display: grid; place-items: center; width: 24px; height: 24px; margin-top: -2px; border: 0; border-radius: 6px; background: transparent; color: var(--text-muted); cursor: pointer; transition: transform .15s var(--ease), background .15s var(--ease); }
+.sga-chev button:hover { background: var(--bg-2); color: var(--text); }
+.sga-chev button[aria-expanded='true'] { transform: rotate(90deg); color: var(--brand); }
+.sga-date { white-space: nowrap; font-size: 13px; }
+.sga-date small, .plog-when small { display: block; font-size: 11.5px; color: var(--text-faint); margin-top: 2px; }
+.sga-ipo { font-weight: 600; white-space: nowrap; }
+.sga-who { min-width: 170px; }
+.sga-who b { display: block; font-weight: 650; margin-bottom: 4px; }
+.sga-lines { min-width: 400px; }
+.sga-line { display: grid; grid-template-columns: 150px 172px 64px; gap: 4px 12px; align-items: baseline; font-size: 13px; padding: 2px 0; }
+.sga-line + .sga-line { border-top: 1px dashed var(--border); padding-top: 5px; margin-top: 3px; }
+.sga-kind { color: var(--text-muted); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.sga-rng { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sga-cnt { font-variant-numeric: tabular-nums; color: var(--text-muted); text-align: right; white-space: nowrap; }
+.sga-line.gone .sga-rng, .sga-line.gone .sga-cnt { text-decoration: line-through; color: var(--text-faint); }
+.sga-line.gone .sga-kind::after { content: ' · cancelled'; font-weight: 500; }
+.sga-total { font-weight: 700; font-size: 14px; }
+.sga-mail { white-space: nowrap; cursor: default; }
+.sga-mail .btn { margin-left: 6px; }
+.sga-detail > td { padding: 0 18px 14px 52px !important; background: var(--brand-50); border-top: 0 !important; }
+.sga-panel { display: grid; grid-template-columns: minmax(240px, 340px) minmax(0, 1fr); gap: 16px; padding: 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+.sga-dl { margin: 0; display: grid; gap: 7px; font-size: 13px; align-content: start; }
+.sga-dl > div { display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 8px; }
+.sga-dl dt { color: var(--text-faint); font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; padding-top: 2px; }
+.sga-dl dd { margin: 0; overflow-wrap: anywhere; color: var(--text); }
+.sga-err { display: block; color: var(--neg-ink); font-size: 12px; margin-top: 2px; }
+.sga-sub-wrap { overflow-x: auto; min-width: 0; }
+.sga-sub thead th { padding: 7px 10px; }
+.sga-sub tbody td { padding: 8px 10px; font-size: 13px; vertical-align: top; }
+.sga-sub th.num, .sga-sub td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sga-sub td.mono { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sga-sub tr.gone td { color: var(--text-faint); }
+.sga-nw { white-space: nowrap; }
+.sga-why { display: block; font-size: 11.5px; color: var(--text-muted); margin-top: 3px; }
+.sga-act { text-align: right; white-space: nowrap; }
+.sga-none { text-align: center; color: var(--text-muted); padding: 22px 14px !important; }
+@media (max-width: 900px) {
+  .sga-panel { grid-template-columns: minmax(0, 1fr); }
+  .sga-detail > td { padding-left: 18px !important; }
+  .sga-search { width: 100%; }
+}
+
+/* Admin → IPO Pipeline → Fetch log (2026-12-11). Prefix plog-. */
+.plog-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 12px; }
+.plog-bar .plog-date { width: 150px; flex: 0 0 auto; }
+.plog-bar .plog-kind { width: 230px; flex: 0 0 auto; }
+.plog-none { color: var(--text-faint); }
+.plog-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-muted); cursor: pointer; }
+.plog-sum { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; font-size: 13px; color: var(--text-muted); padding: 9px 12px; margin-bottom: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); font-variant-numeric: tabular-nums; }
+.plog-sum b { color: var(--text); font-weight: 650; }
+.plog-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 8px; }
+.plog-tbl { min-width: 680px; }
+.plog-tbl tbody td { vertical-align: top; padding-top: 10px; padding-bottom: 10px; font-size: 13px; }
+.plog-tbl tbody tr:first-child td { border-top: 0; }
+.plog-when { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.plog-name { display: block; font-weight: 600; white-space: nowrap; }
+.plog-sub { display: block; font-size: 11.5px; color: var(--text-faint); margin-top: 2px; }
+.plog-rec { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.plog-note { max-width: 380px; white-space: normal; overflow-wrap: anywhere; color: var(--text-muted); font-size: 12.5px; }
+.plog-note.bad { color: var(--neg-ink); }
+.plog-more { border: 0; background: none; padding: 0; color: var(--brand); font: inherit; font-weight: 600; cursor: pointer; }

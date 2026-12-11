@@ -7,7 +7,8 @@ import { createPortal } from 'react-dom';
  * clipped by a transformed/animated ancestor (e.g. the admin-main entrance animation).
  * Closes on overlay click or Escape; the panel scrolls internally when tall.
  */
-export function Modal({ title, sub, onClose, children, wide }: { title: string; sub?: string; onClose: () => void; children: React.ReactNode; wide?: boolean }) {
+/** `width` (px) overrides `wide` for a panel that needs more room, e.g. a log table. */
+export function Modal({ title, sub, onClose, children, wide, width }: { title: string; sub?: string; onClose: () => void; children: React.ReactNode; wide?: boolean; width?: number }) {
   const [mounted, setMounted] = useState(false);
   useEffect(() => {
     setMounted(true);
@@ -21,7 +22,7 @@ export function Modal({ title, sub, onClose, children, wide }: { title: string; 
 
   return createPortal(
     <div className="modal-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="modal" style={wide ? { width: 'min(680px, 100%)' } : undefined} role="dialog" aria-modal="true">
+      <div className="modal" style={width ? { width: `min(${width}px, 100%)` } : wide ? { width: 'min(680px, 100%)' } : undefined} role="dialog" aria-modal="true">
         <div className="modal-head">
           <div style={{ minWidth: 0 }}>
             <h3 style={{ margin: 0 }}>{title}</h3>

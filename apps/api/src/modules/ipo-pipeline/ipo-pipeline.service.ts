@@ -14,7 +14,8 @@ import { approvalEmail } from './approval-email';
 import { drhpEmail, type DrhpItem } from './drhp-email';
 import { istToday, pipelineSizeText, type PipelineDetails } from '@investoyard/shared-types';
 import { Prisma } from '@prisma/client';
-import { draftExchanges, draftExtra, issueSizeCrOf, matchMaster, suggestSymbol } from './catalogue-draft';
+import { dateColumn, draftExchanges, draftExtra, issueSizeCrOf, matchMaster, suggestSymbol } from './catalogue-draft';
+import { fillPlan, type IpoFillTarget } from './fill-plan';
 import { PipelineDetailsService, StopBatch } from './pipeline-details.service';
 
 /**
@@ -61,7 +62,7 @@ export type RunKind = 'lists' | 'status' | 'backfill' | 'sme' | 'yearly' | 'deta
 /** DRHP cover pages read per run (2026-12-09) — every 30 minutes, so a backlog of ~230 clears in under a day. */
 const DRHP_READS_PER_RUN = 12;
 /**
- * The "New DRHPs filed" email covers drafts filed on or after this day — the
+ * The "New DRHPs / RHPs filed" email covers documents filed on or after this day — the
  * day it went live (2026-12-11, operator) — so the ~200 older drafts read in
  * the catch-up are never emailed.
  */
@@ -74,6 +75,17 @@ class SebiBlocked extends Error {
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Every kind a run row can carry. */
+const RUN_KINDS = ['drhp-list', 'rhp-list', 'backfill', 'status', 'sme-list', 'yearly', 'yearly-file', 'details'];
+/** The fetch log's "type" filter: one choice per thing the operator recognises. */
+const RUN_GROUPS: Record<string, string[]> = {
+  lists: ['drhp-list', 'rhp-list', 'backfill'], status: ['status'], sme: ['sme-list'], yearly: ['yearly', 'yearly-file'], details: ['details'],
+};
+/** YYYY-MM-DD plus n days, on the calendar alone. */
+const addDay = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
+/** Midnight India time of a YYYY-MM-DD, as an instant. */
+const istMidnight = (d: string) => new Date(`${d}T00:00:00+05:30`);
 const PUBLIC_DOC_KINDS = ['drhp', 'udrhp', 'rhp', 'addendum', 'corrigendum', 'prospectus'];
 const FIELDS: (keyof PipelineFields)[] = [
   'company', 'status', 'statusOn', 'leadManager', 'issueType', 'preFiling', 'drhpFiledOn', 'receivedOn',
@@ -714,17 +726,17 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Drafts (DRHP / updated DRHP) filed since DRHP_EMAIL_FROM that have not been
-   * emailed yet, with the company record and the draft itself. A company counts
-   * once, by its newest draft.
+   * Offer documents (DRHP / updated DRHP / RHP) filed since DRHP_EMAIL_FROM that
+   * have not been emailed yet, with the company record and the document itself.
+   * A company counts once, by its newest document.
    */
   private async drhpsToEmail(): Promise<{ rec: any; doc: any }[]> {
     const rows: any[] = await this.prisma.$queryRaw`
       SELECT p.id, d.id AS "docId" FROM "IpoPipeline" p
       JOIN LATERAL (
         SELECT d.* FROM "IpoPipelineDocument" d
-        WHERE d."pipelineId" = p.id AND d.kind IN ('drhp','udrhp')
-        ORDER BY d."filedOn" DESC LIMIT 1
+        WHERE d."pipelineId" = p.id AND d.kind IN ('drhp','udrhp','rhp')
+        ORDER BY d."filedOn" DESC, (d.kind = 'rhp') DESC LIMIT 1
       ) d ON true
       WHERE p.hidden = false AND p.status NOT IN ('withdrawn','returned')
         AND d."filedOn" >= ${DRHP_EMAIL_FROM}
@@ -769,7 +781,8 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
     const now = Date.now();
     const ready = pending.filter(({ rec, doc }) => {
       const read = rec.details && rec.detailsReadAt && String((rec.details as any).doc?.filedOn ?? '') >= String(doc.filedOn);
-      return read || rec.ipoId || now - new Date(doc.createdAt).getTime() >= DRHP_EMAIL_WAIT_MS;
+      // a draft of a catalogue company is not read, so it goes at once; an RHP is read for every company, so it waits for that
+      return read || (rec.ipoId && doc.kind !== 'rhp') || now - new Date(doc.createdAt).getTime() >= DRHP_EMAIL_WAIT_MS;
     });
     if (!ready.length) return;
     let handled = !(await this.alerts.emailOn('pipeline-drhp'));
@@ -786,9 +799,9 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
   /** The "Send test" sample: the most recently read draft, as the real email would show it. Marks nothing. */
   private async drhpSample() {
     const rec: any = await tenantContext.runUnscoped(() => this.db().ipoPipeline.findFirst({
-      where: { hidden: false, detailsReadAt: { not: null }, documents: { some: { kind: { in: ['drhp', 'udrhp'] } } } },
+      where: { hidden: false, detailsReadAt: { not: null }, documents: { some: { kind: { in: ['drhp', 'udrhp', 'rhp'] } } } },
       orderBy: { detailsReadAt: 'desc' },
-      include: { documents: { where: { kind: { in: ['drhp', 'udrhp'] } }, orderBy: { filedOn: 'desc' }, take: 1 } },
+      include: { documents: { where: { kind: { in: ['drhp', 'udrhp', 'rhp'] } }, orderBy: { filedOn: 'desc' }, take: 1 } },
     }));
     if (!rec?.documents?.[0]) return null;
     const items = await this.drhpItems([{ rec, doc: rec.documents[0] }]);
@@ -879,6 +892,43 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
    * well under a few thousand rows, and the page's documents are loaded only
    * for the rows on it.
    */
+  /**
+   * The fetch log, paged (2026-12-11). `day` is an India date (YYYY-MM-DD), 'today'
+   * (the default), 'yesterday', '7d' or '30d'; `kind` one of RUN_GROUPS; `failed=1`
+   * finished runs that failed. The summary counts the window and type, not the
+   * failed filter, so it still says how many ran in all.
+   */
+  async runLog(q: { day?: string; kind?: string; failed?: string; page?: string; per?: string }) {
+    const today = istToday();
+    const day = String(q.day || 'today');
+    let fromDay: string, toDay: string;
+    if (day === 'yesterday') { fromDay = addDay(today, -1); toDay = today; }
+    else if (day === '7d') { fromDay = addDay(today, -6); toDay = addDay(today, 1); }
+    else if (day === '30d') { fromDay = addDay(today, -29); toDay = addDay(today, 1); }
+    else if (/^\d{4}-\d{2}-\d{2}$/.test(day) && !Number.isNaN(Date.parse(`${day}T00:00:00Z`))) { fromDay = day; toDay = addDay(day, 1); }
+    else { fromDay = today; toDay = addDay(today, 1); }
+    const base: Prisma.IpoPipelineRunWhereInput = { startedAt: { gte: istMidnight(fromDay), lt: istMidnight(toDay) } };
+    const group = q.kind ? RUN_GROUPS[String(q.kind)] : undefined;
+    if (group) base.kind = { in: group };
+    const where: Prisma.IpoPipelineRunWhereInput = q.failed === '1' ? { ...base, ok: false, finishedAt: { not: null } } : base;
+    const per = [10, 25, 50, 100].includes(Number(q.per)) ? Number(q.per) : 25;
+    const db = this.db();
+    const [total, agg, failed, running] = await tenantContext.runUnscoped(() => Promise.all([
+      db.ipoPipelineRun.count({ where }),
+      db.ipoPipelineRun.aggregate({ where: base, _count: { _all: true }, _sum: { added: true, changed: true } }),
+      db.ipoPipelineRun.count({ where: { ...base, ok: false, finishedAt: { not: null } } }),
+      db.ipoPipelineRun.count({ where: { ...base, finishedAt: null } }),
+    ]));
+    const pages = Math.max(1, Math.ceil(total / per));
+    const page = Math.min(Math.max(1, Number(q.page) || 1), pages);
+    const rows = await tenantContext.runUnscoped(() => db.ipoPipelineRun.findMany({ where, orderBy: { startedAt: 'desc' }, skip: (page - 1) * per, take: per }));
+    return {
+      from: fromDay, to: addDay(toDay, -1), today,
+      summary: { runs: agg._count._all, failed, running, added: agg._sum.added ?? 0, changed: agg._sum.changed ?? 0 },
+      total, page, pages, per, rows,
+    };
+  }
+
   async adminList(q: { status?: string; q?: string; review?: string; hidden?: string; board?: string; year?: string; page?: string; per?: string }) {
     const PER = [10, 25, 50, 100].includes(Number(q.per)) ? Number(q.per) : 50;
     const where: any = {};
@@ -927,7 +977,10 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
     rows.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
     const symbols = await this.ipoSymbols(rows.map((r) => r.ipoId).filter(Boolean));
     const [runs, asOn, review] = await Promise.all([
-      tenantContext.runUnscoped(() => this.db().ipoPipelineRun.findMany({ orderBy: { startedAt: 'desc' }, take: 40 })),
+      // The latest run of each kind, for the "fetch health" chip. A plain "latest 40" let a
+      // weekly kind (the yearly files) drop out behind the half-hourly document reading.
+      Promise.all(RUN_KINDS.map((kind) => tenantContext.runUnscoped(() => this.db().ipoPipelineRun.findFirst({ where: { kind }, orderBy: { startedAt: 'desc' } }))))
+        .then((rs) => rs.filter(Boolean).sort((a: any, b: any) => +b.startedAt - +a.startedAt)),
       this.latestAsOn(),
       tenantContext.runUnscoped(() => this.db().ipoPipeline.count({ where: { reviewReason: { not: null } } })),
     ]);
@@ -965,6 +1018,7 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
       sizeText: pipelineSizeText(r.details as PipelineDetails | null),
       aiReady: !!(await this.details.ai()),
       catalogueDraft: r.ipoId ? null : await this.catalogueDraft(r),
+      fillPlan: await this.fillInfo(r),
     };
   }
 
@@ -993,7 +1047,104 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
       documents: attachPlan(r.documents, []).map((p) => ({ type: p.type, url: p.url, filedOn: p.filedOn })),
       logoUrl: r.logoUrl ?? null,
       fromDrhp: !!d,
+      // from an RHP, when its cover pages state them (2026-12-11)
+      fromKind: d?.doc?.kind ?? null,
+      openDate: d?.openDate ?? null,
+      closeDate: d?.closeDate ?? null,
+      anchorDate: d?.anchorDate ?? null,
+      priceBand: d?.priceBand ?? null,
+      lotSize: d?.lotSize ?? null,
     };
+  }
+
+  /** The linked IPO's current values, in the shape `fillPlan` compares against. */
+  private async fillTarget(ipoId: string): Promise<IpoFillTarget | null> {
+    const ipo: any = await tenantContext.runUnscoped(() => this.prisma.ipo.findUnique({
+      where: { id: ipoId },
+      select: { openDate: true, closeDate: true, priceBandMin: true, priceBandMax: true, lotSize: true, registrar: true, extra: true },
+    }));
+    if (!ipo) return null;
+    const x = (ipo.extra ?? {}) as any;
+    const n = (v: unknown) => (v === null || v === undefined || v === '' ? null : Number(v));
+    const s = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+    return {
+      openDate: ipo.openDate ? ipo.openDate.toISOString().slice(0, 10) : null,
+      closeDate: ipo.closeDate ? ipo.closeDate.toISOString().slice(0, 10) : null,
+      anchorDate: s(x.anchorDate),
+      priceBandMin: n(ipo.priceBandMin), priceBandMax: n(ipo.priceBandMax),
+      lotSize: ipo.lotSize ?? null,
+      registrar: s(ipo.registrar),
+      leads: Array.isArray(x.leads) ? x.leads.map(String).filter(Boolean) : [],
+      faceValue: n(x.faceValue),
+      mechanism: s(x.mechanism),
+      employeeDiscount: n(x.employeeDiscount),
+      website: s(x.companyWebsite),
+      promoters: s(x.companyPromoter),
+    };
+  }
+
+  /** What "Fill IPO from RHP" would do for a linked company with a read document. */
+  private async fillInfo(r: any) {
+    const d = (r.details ?? null) as PipelineDetails | null;
+    if (!r.ipoId || !d) return null;
+    const target = await this.fillTarget(r.ipoId);
+    if (!target) return null;
+    return { docKind: d.doc?.kind ?? null, docFiledOn: d.doc?.filedOn ?? null, rows: fillPlan(target, d) };
+  }
+
+  /**
+   * POST /admin/ipo-pipeline/fill-ipo — copy what the read document states into
+   * the linked IPO, ONLY into fields it has empty. Columns are set directly;
+   * `extra` keys are merged in Postgres (never a read-modify-write: the
+   * subscription poller writes the same column). Lead managers not yet in the
+   * master are added to it, as "Add to IPO catalogue" does.
+   */
+  async fillIpo(actorId: string, id: string) {
+    const r: any = await tenantContext.runUnscoped(() => this.db().ipoPipeline.findUnique({ where: { id: String(id ?? '') } }));
+    if (!r) throw new NotFoundException('No such pipeline record.');
+    if (!r.ipoId) throw new BadRequestException('This company is not linked to a catalogue IPO yet.');
+    const info = await this.fillInfo(r);
+    const d = (r.details ?? null) as PipelineDetails | null;
+    const todo = new Set((info?.rows ?? []).filter((x) => x.state === 'fill').map((x) => x.key));
+    if (!d || !todo.size) throw new BadRequestException('Nothing to fill: every field the document states is already filled on the IPO.');
+    const cols: Record<string, unknown> = {};
+    const extra: Record<string, unknown> = {};
+    if (todo.has('openDate')) { cols.openDate = dateColumn(d.openDate); extra.openDate = `${d.openDate}T10:00`; }
+    if (todo.has('closeDate')) { cols.closeDate = dateColumn(d.closeDate); extra.closeDate = `${d.closeDate}T17:00`; }
+    if (todo.has('anchorDate')) extra.anchorDate = `${d.anchorDate}T10:00`;
+    if (todo.has('priceBand') && d.priceBand) { cols.priceBandMin = d.priceBand.min; cols.priceBandMax = d.priceBand.max; }
+    if (todo.has('lotSize')) cols.lotSize = d.lotSize;
+    if (todo.has('employeeDiscount')) extra.employeeDiscount = String(d.employeeDiscount);
+    if (todo.has('faceValue')) extra.faceValue = String(d.faceValue);
+    if (todo.has('mechanism')) extra.mechanism = d.mechanism === 'fixed price' ? 'fixed_price' : 'book_built';
+    if (todo.has('website')) extra.companyWebsite = d.website;
+    if (todo.has('promoters')) extra.companyPromoter = d.promoters.join(', ');
+    const [leadRows, regRows] = await tenantContext.runUnscoped(() => Promise.all([
+      this.prisma.leadManager.findMany({ select: { name: true } }),
+      this.prisma.registrar.findMany({ select: { name: true } }),
+    ]));
+    if (todo.has('registrar') && d.registrar) {
+      const m = matchMaster([d.registrar], regRows.map((x: any) => x.name))[0];
+      cols.registrar = m.master ?? m.name;
+    }
+    await tenantContext.runUnscoped(() => this.prisma.$transaction(async (tx) => {
+      if (todo.has('leads')) {
+        const leads: string[] = [];
+        for (const l of matchMaster(d.brlms, leadRows.map((x: any) => x.name))) {
+          if (!l.master) await tx.leadManager.create({ data: { name: l.name } });
+          leads.push(l.master ?? l.name);
+        }
+        extra.leads = leads;
+      }
+      if (Object.keys(cols).length) await tx.ipo.update({ where: { id: r.ipoId }, data: cols as any });
+      if (Object.keys(extra).length) {
+        await tx.$executeRaw`UPDATE "Ipo" SET extra = COALESCE(extra, '{}'::jsonb) || ${JSON.stringify(extra)}::jsonb, "updatedAt" = now() WHERE id = ${r.ipoId}`;
+      }
+    }));
+    await this.prisma.auditLog.create({
+      data: { action: 'ipo-pipeline.fill-ipo', actorId, targetType: 'ipo', targetId: r.ipoId, targetLabel: r.company, detail: { pipelineId: r.id, fields: [...todo], doc: d.doc?.kind ?? null } as any },
+    }).catch(() => { /* best-effort */ });
+    return { filled: [...todo], detail: await this.adminDetail(r.id) };
   }
 
   /**
@@ -1007,7 +1158,8 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
     if (r.ipoId) throw new BadRequestException('This company is already linked to a catalogue IPO.');
     const symbol = String(dto.symbol ?? '').trim().toUpperCase();
     if (!/^[A-Z0-9]{2,12}$/.test(symbol)) throw new BadRequestException('The symbol must be 2–12 capital letters or digits.');
-    const name = String(dto.name ?? r.company).replace(/s+/g, ' ').trim();
+    // \s, not s: until 2026-12-11 this read /s+/ and replaced every letter "s" in the name with a space
+    const name = String(dto.name ?? r.company).replace(/\s+/g, ' ').trim();
     if (!name) throw new BadRequestException('Give the IPO a name.');
     const draft = await this.catalogueDraft(r);
     const d = (r.details ?? null) as PipelineDetails | null;
@@ -1030,6 +1182,12 @@ export class IpoPipelineService implements OnModuleInit, OnModuleDestroy {
               logoUrl: r.logoUrl ?? null,
               registrar: draft.registrar ? (draft.registrar.master ?? draft.registrar.name) : null,
               issueSize: draft.issueSizeCr ? new Prisma.Decimal(draft.issueSizeCr).mul(1e7) : null,
+              // from an RHP, when its cover pages state them (2026-12-11)
+              priceBandMin: d?.priceBand ? d.priceBand.min : null,
+              priceBandMax: d?.priceBand ? d.priceBand.max : null,
+              lotSize: d?.lotSize ?? null,
+              openDate: dateColumn(d?.openDate),
+              closeDate: dateColumn(d?.closeDate),
               hidden: true, // out of every public read until the operator completes and publishes it
               extra: draftExtra(d, leads, r.id) as any,
               documents: draft.documents.length ? { create: draft.documents.map((x) => ({ type: x.type, url: x.url })) } : undefined,

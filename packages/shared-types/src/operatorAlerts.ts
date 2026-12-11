@@ -80,8 +80,8 @@ export const OPERATOR_ALERT_TYPES: readonly OperatorAlertType[] = [
   },
   {
     kind: 'pipeline-drhp',
-    label: 'New DRHPs filed',
-    what: 'A company filed a draft offer document (DRHP) with SEBI or NSE. The email carries the issue size, BRLMs, registrar and other details read from its cover pages. A notice, not a fault.',
+    label: 'New DRHPs / RHPs filed',
+    what: 'A company filed a draft offer document (DRHP) or a red herring prospectus (RHP) with SEBI or NSE. The email carries the issue size, BRLMs, registrar and other details read from its cover pages, and for an RHP the dates, price band and lot size when stated. A notice, not a fault.',
     level: 'notice',
   },
 ];

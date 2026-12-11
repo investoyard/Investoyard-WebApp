@@ -1,4 +1,4 @@
-import { drhpEmail, drhpFacts, DRHP_NOTE, type DrhpItem } from './drhp-email';
+import { drhpEmail, drhpFacts, offerCountText, DRHP_NOTE, type DrhpItem } from './drhp-email';
 
 const nexa: DrhpItem = {
   company: 'Nexa India Limited',
@@ -70,5 +70,36 @@ describe('drhpEmail', () => {
   });
   it('returns null for nothing to send', () => {
     expect(drhpEmail([])).toBeNull();
+  });
+});
+
+describe('RHPs in the same email (2026-12-11)', () => {
+  const rhp: DrhpItem = {
+    ...nexa, company: 'Atlas Rail Limited', board: 'mainboard', kind: 'rhp', ipoSymbol: 'ATLAS',
+    details: {
+      brlms: ['Axis Capital Limited'], promoters: [], exchanges: ['BSE', 'NSE'],
+      anchorDate: '2026-12-14', openDate: '2026-12-15', closeDate: '2026-12-17',
+      priceBand: { min: 254, max: 268 }, lotSize: 55, employeeDiscount: 12,
+    } as any,
+  };
+  it('counts DRHPs and RHPs separately', () => {
+    expect(offerCountText([{ kind: 'drhp' }])).toBe('1 new DRHP');
+    expect(offerCountText([{ kind: 'drhp' }, { kind: 'udrhp' }, { kind: 'rhp' }])).toBe('2 new DRHPs and 1 new RHP');
+    expect(offerCountText([{ kind: 'rhp' }, { kind: 'rhp' }])).toBe('2 new RHPs');
+  });
+  it('shows the RHP dates, price band, lot and discount', () => {
+    const f = drhpFacts(rhp.details);
+    expect(f.slice(0, 5).map((x) => [x.label, x.value])).toEqual([
+      ['Price band', '₹254 – ₹268'], ['Lot size', '55 shares'], ['Anchor bid', '14 Dec 2026'], ['Opens', '15 Dec 2026'], ['Closes', '17 Dec 2026'],
+    ]);
+    expect(f.find((x) => x.label === 'Employee discount')!.value).toBe('₹12 per share');
+  });
+  it('labels the card RHP and names both kinds in the subject', () => {
+    const m = drhpEmail([nexa, rhp])!;
+    expect(m.subject).toBe('IPO pipeline: 1 new DRHP and 1 new RHP — Nexa India Limited, Atlas Rail Limited');
+    expect(m.html).toContain('RHP filed with <b');
+    expect(m.html).toContain('View RHP');
+    expect(m.html).toContain('In the catalogue as ATLAS');
+    expect(m.html).toContain('15 Dec 2026');
   });
 });

@@ -81,6 +81,13 @@ export class IpoPipelineAdminController {
     return this.svc.adminList({ status: q.status, q: q.q, review: q.review, hidden: q.hidden, board: q.board, year: q.year, page: q.page, per: q.per });
   }
 
+  /** The fetch log, paged: ?day=today|yesterday|7d|30d|YYYY-MM-DD &kind= &failed=1 &page= &per= */
+  @Get('runs')
+  @RequirePermissions('ipos.view')
+  runs(@Query() q: any) {
+    return this.svc.runLog({ day: q.day, kind: q.kind, failed: q.failed, page: q.page, per: q.per });
+  }
+
   @Get('detail')
   @RequirePermissions('ipos.view')
   detail(@Query('id') id: string) {
@@ -121,6 +128,13 @@ export class IpoPipelineAdminController {
   @RequirePermissions('ipos.manage')
   addToCatalogue(@Req() req: any, @Body() dto: PipelineAddToCatalogueDto) {
     return this.svc.addToCatalogue(req.user?.sub, dto);
+  }
+
+  /** Copy what the read RHP states into the linked IPO — only into fields it has empty. */
+  @Post('fill-ipo')
+  @RequirePermissions('ipos.manage')
+  fillIpo(@Req() req: any, @Body() dto: PipelineReadDto) {
+    return this.svc.fillIpo(req.user?.sub, dto.id);
   }
 
   @Post('run')

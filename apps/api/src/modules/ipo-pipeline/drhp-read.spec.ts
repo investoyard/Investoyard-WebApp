@@ -162,3 +162,40 @@ describe('logo finding', () => {
     expect(goodWordmark(imageInfo(png(80, 40)))).toBe(false);
   });
 });
+
+describe('parseDrhpJson — RHP dates, price band and lot (2026-12-11)', () => {
+  it('keeps the dates, band, lot and employee discount an RHP prints', () => {
+    const d = parseDrhpJson(JSON.stringify({
+      brlms: [], promoters: [], exchanges: [],
+      anchorDate: '2026-12-14', openDate: '2026-12-15', closeDate: '2026-12-17',
+      priceBand: { min: '₹ 254', max: 268 }, lotSize: '55', employeeDiscount: 12,
+    }));
+    expect(d.anchorDate).toBe('2026-12-14');
+    expect(d.openDate).toBe('2026-12-15');
+    expect(d.closeDate).toBe('2026-12-17');
+    expect(d.priceBand).toEqual({ min: 254, max: 268 });
+    expect(d.lotSize).toBe(55);
+    expect(d.employeeDiscount).toBe(12);
+  });
+  it('treats a single price as a fixed price for both ends', () => {
+    expect(parseDrhpJson('{"priceBand":{"max":100}}').priceBand).toEqual({ min: 100, max: 100 });
+  });
+  it('drops placeholders, impossible dates and contradictions', () => {
+    const d = parseDrhpJson(JSON.stringify({
+      openDate: '2026-12-20', closeDate: '2026-12-18', anchorDate: '[●]',
+      priceBand: { min: 300, max: 200 }, lotSize: '[●]',
+    }));
+    expect(d.openDate).toBeUndefined();
+    expect(d.closeDate).toBeUndefined();
+    expect(d.anchorDate).toBeUndefined();
+    expect(d.priceBand).toBeUndefined();
+    expect(d.lotSize).toBeUndefined();
+    expect(parseDrhpJson('{"openDate":"2026-02-30"}').openDate).toBeUndefined();
+    expect(parseDrhpJson('{"openDate":"15-12-2026"}').openDate).toBeUndefined();
+  });
+  it('drops an anchor date that falls after the opening', () => {
+    const d = parseDrhpJson('{"anchorDate":"2026-12-16","openDate":"2026-12-15","closeDate":"2026-12-17"}');
+    expect(d.anchorDate).toBeUndefined();
+    expect(d.openDate).toBe('2026-12-15');
+  });
+});

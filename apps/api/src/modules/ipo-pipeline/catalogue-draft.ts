@@ -76,8 +76,17 @@ export function draftExtra(d: PipelineDetails | null | undefined, leads: string[
   if (d.promoters?.length) extra.companyPromoter = d.promoters.join(', ');
   const cr = issueSizeCrOf(d);
   if (cr) extra.issueSizeCr = String(cr);
+  // From an RHP (2026-12-11): the form's datetime-local fields, at the SEBI hours
+  // the form itself defaults to; the date columns are set alongside by the caller.
+  if (d.anchorDate) extra.anchorDate = `${d.anchorDate}T10:00`;
+  if (d.openDate) extra.openDate = `${d.openDate}T10:00`;
+  if (d.closeDate) extra.closeDate = `${d.closeDate}T17:00`;
+  if (d.employeeDiscount) extra.employeeDiscount = String(d.employeeDiscount);
   return extra;
 }
+
+/** A date-only IPO column as the API stores it: UTC midnight of the IST date. */
+export const dateColumn = (ymd: string | undefined | null) => (ymd ? new Date(`${ymd}T00:00:00Z`) : null);
 
 /** The total in ₹ crore, only when the document states rupees for the whole offer. */
 export function issueSizeCrOf(d: PipelineDetails | null | undefined): number | null {

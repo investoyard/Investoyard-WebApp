@@ -88,6 +88,10 @@ export const DRHP_SYSTEM = [
   'exchanges: the stock exchanges the shares are proposed to be listed on, as "NSE", "BSE", "NSE Emerge" or "BSE SME".',
   'faceValue: face value per share in rupees.',
   'mechanism: "book built" or "fixed price".',
+  'anchorDate, openDate, closeDate: the anchor investor bid date and the bid/offer opening and closing dates, as YYYY-MM-DD, only when printed (an RHP usually prints them; a DRHP shows [●]).',
+  'priceBand: {"min", "max"} in rupees per share, only when printed; a fixed price is the same figure for both.',
+  'lotSize: the minimum bid lot in equity shares, only when printed.',
+  'employeeDiscount: the rupees per share discount offered to eligible employees, only when printed as a figure.',
 ].join('\n');
 
 export const DRHP_USER = (text: string) => [
@@ -98,7 +102,8 @@ export const DRHP_USER = (text: string) => [
   '',
   'Return JSON with these keys (omit any the text does not state):',
   '{"company": string, "fresh": {"shares": int, "crore": number}, "ofs": {"shares": int, "crore": number}, "total": {"shares": int, "crore": number},',
-  ' "brlms": [string], "registrar": string, "website": string, "promoters": [string], "exchanges": [string], "faceValue": number, "mechanism": string}',
+  ' "brlms": [string], "registrar": string, "website": string, "promoters": [string], "exchanges": [string], "faceValue": number, "mechanism": string,',
+  ' "anchorDate": "YYYY-MM-DD", "openDate": "YYYY-MM-DD", "closeDate": "YYYY-MM-DD", "priceBand": {"min": number, "max": number}, "lotSize": int, "employeeDiscount": number}',
 ].join('\n');
 
 const num = (v: unknown, max: number): number | undefined => {
@@ -138,6 +143,26 @@ export function cleanWebsite(v: unknown): string | undefined {
 
 const EXCHANGES = ['NSE', 'BSE', 'NSE Emerge', 'BSE SME'];
 
+/** A real calendar date YYYY-MM-DD in a plausible range, or nothing. */
+export function isoDay(v: unknown): string | undefined {
+  const s = typeof v === 'string' ? v.trim() : '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return undefined;
+  const d = new Date(`${s}T00:00:00Z`);
+  if (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== s) return undefined;
+  const y = d.getUTCFullYear();
+  return y >= 2020 && y <= 2040 ? s : undefined;
+}
+
+/** A price band { min, max } with min ≤ max, or nothing. */
+function band(v: unknown): { min: number; max: number } | undefined {
+  if (!v || typeof v !== 'object') return undefined;
+  const o = v as Record<string, unknown>;
+  const min = num(o.min, 1e6), max = num(o.max, 1e6);
+  if (min === undefined && max === undefined) return undefined;
+  const lo = min ?? max!, hi = max ?? min!;
+  return lo <= hi ? { min: lo, max: hi } : undefined;
+}
+
 /**
  * The model's answer → stored details. Tolerates a fenced block or prose around
  * the JSON; drops every malformed field rather than writing it through.
@@ -160,7 +185,16 @@ export function parseDrhpJson(text: string): Omit<PipelineDetails, 'doc' | 'read
     exchanges: list(o.exchanges, 4).filter((x) => EXCHANGES.includes(x)),
     faceValue: num(o.faceValue, 10_000),
     mechanism: mech === 'book built' || mech === 'fixed price' ? mech : undefined,
+    anchorDate: isoDay(o.anchorDate),
+    openDate: isoDay(o.openDate),
+    closeDate: isoDay(o.closeDate),
+    priceBand: band(o.priceBand),
+    lotSize: num(o.lotSize, 1e7) !== undefined ? Math.round(num(o.lotSize, 1e7)!) : undefined,
+    employeeDiscount: num(o.employeeDiscount, 1e4),
   };
+  // dates that contradict each other are a misread, not a fact: drop them
+  if (out.openDate && out.closeDate && out.openDate > out.closeDate) { delete out.openDate; delete out.closeDate; }
+  if (out.anchorDate && out.openDate && out.anchorDate > out.openDate) delete out.anchorDate;
   for (const k of Object.keys(out) as (keyof typeof out)[]) if (out[k] === undefined) delete out[k];
   return out;
 }

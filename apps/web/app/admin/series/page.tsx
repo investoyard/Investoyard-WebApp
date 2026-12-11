@@ -7,7 +7,7 @@
  * takes the next free continuous run — never our own printing / online numbers,
  * never another broker's — emails it, and keeps the record. Our team only.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import { SERIES_KINDS, SERIES_KIND_LABEL, formatSeriesNo, isSeriesKind, pipelineDate } from '@investoyard/shared-types';
 import { useOperator } from '@/lib/operator-context';
 import { operatorCan } from '@/lib/operator';
@@ -28,6 +28,8 @@ const n = (v: number) => v.toLocaleString('en-IN');
 const range = (from: number, to: number, w = 0) => `${formatSeriesNo(from, w)} – ${formatSeriesNo(to, w)}`;
 const when = (d?: string | null) => (d ? new Date(d).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—');
 const REPLY_KEY = 'iy.series.replyTo';
+/** Pre-filled as the default CC when adding a broker; can be changed or cleared. */
+const NEW_BROKER_CC = 'safalcapital@gmail.com';
 const readReply = () => { try { return localStorage.getItem(REPLY_KEY) ?? ''; } catch { return ''; } };
 const saveReply = (v: string) => { try { localStorage.setItem(REPLY_KEY, v); } catch { /* not available */ } };
 
@@ -147,7 +149,7 @@ function AllocateView({ d, brokers, partners, printers, push, reload, reloadBrok
         <div className="card-head">
           <h3>Given for {ipo.symbol}</h3>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-            <span className="count-badge">{d.allocations.length}</span>
+            <span className="count-badge" title={`${d.allocations.length} lines`}>{new Set(d.allocations.map((a) => a.batchId || a.id)).size}</span>
             {d.allocations.length > 0 && <button className="btn btn-secondary btn-sm" onClick={() => api.exportSeriesAllocationsCsv({ ipoId: ipo.id }, ipo.symbol).catch((e) => push(e.message, 'err'))}>Export to Excel</button>}
           </div>
         </div>
@@ -509,36 +511,196 @@ function GiveCard({ d, brokers, partners, push, reload, reloadBrokers }: {
   );
 }
 
+/**
+ * The "Given" grid, on the Allocate tab and the Records tab (rebuilt 2026-12-11).
+ *
+ * ONE ROW PER EMAIL, not per line: the lines given in one email share a batch and
+ * Resend sends them together, so that is the unit the operator acts on. The
+ * addresses, member, printer and per-line Cancel live in the row's expanded
+ * panel; the row itself carries only who, what numbers, and whether the email went.
+ */
+interface GivenBatch {
+  key: string; lines: SeriesAllocationRow[]; head: SeriesAllocationRow;
+  name: string; partner: boolean; partnerCode: string | null; ipos: string[];
+  createdAt: string; createdByName: string | null; held: number; active: number;
+}
+
+const KIND_ORDER = new Map<string, number>(SERIES_KINDS.map((k, i) => [k as string, i]));
+const dayOnly = (d: string) => new Date(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+const timeOnly = (d: string) => new Date(d).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
+
+function batchesOf(rows: SeriesAllocationRow[]): GivenBatch[] {
+  const map = new Map<string, SeriesAllocationRow[]>();
+  for (const r of rows) {
+    const k = r.batchId || r.id;
+    map.set(k, [...(map.get(k) ?? []), r]);
+  }
+  return [...map.entries()].map(([key, ls]) => {
+    const lines = [...ls].sort((a, b) => (KIND_ORDER.get(a.kind) ?? 99) - (KIND_ORDER.get(b.kind) ?? 99) || a.from - b.from);
+    const live = lines.filter((l) => l.status !== 'cancelled');
+    const head = live[0] ?? lines[0];
+    return {
+      key, lines, head,
+      name: head.brokerName ?? '—', partner: head.recipientType === 'partner', partnerCode: head.partnerCode,
+      ipos: [...new Set(lines.map((l) => l.ipoSymbol).filter(Boolean) as string[])],
+      createdAt: lines.reduce((m, l) => (l.createdAt < m ? l.createdAt : m), lines[0].createdAt),
+      createdByName: head.createdByName,
+      held: live.reduce((s, l) => s + l.count, 0), active: live.length,
+    };
+  }).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+}
+
+/** Does a search box entry match this email? A number matches a line whose range holds it. */
+function batchMatches(b: GivenBatch, q: string) {
+  const t = q.trim().toLowerCase();
+  if (!t) return true;
+  if (/^\d+$/.test(t)) {
+    const v = Number(t);
+    if (b.lines.some((l) => v >= l.from && v <= l.to)) return true;
+  }
+  const hay = [b.name, b.partnerCode, b.head.toEmails, b.head.ccEmails, ...b.ipos, ...b.lines.map((l) => kindLabel(l.kind))].filter(Boolean).join(' ').toLowerCase();
+  return hay.includes(t);
+}
+
 function AllocTable({ rows, showIpo, onResend, onCancel }: { rows: SeriesAllocationRow[]; showIpo: boolean; onResend: (a: SeriesAllocationRow) => void; onCancel: (a: SeriesAllocationRow) => void }) {
-  if (!rows.length) return <div className="muted" style={{ padding: '14px 20px' }}>Nothing given yet.</div>;
-  // Lines given in one email share a batch; say so, because Resend sends them all together.
-  const inBatch = new Map<string, number>();
-  for (const r of rows) inBatch.set(r.batchId, (inBatch.get(r.batchId) ?? 0) + 1);
+  const [who, setWho] = useState<'all' | 'broker' | 'partner'>('all');
+  const [q, setQ] = useState('');
+  const [open, setOpen] = useState<string | null>(null);
+  const all = useMemo(() => batchesOf(rows), [rows]);
+
+  if (!rows.length) return <div className="sga-empty">Nothing given yet. Numbers given above appear here, one row per email.</div>;
+
+  const brokersN = all.filter((b) => !b.partner).length;
+  const partnersN = all.length - brokersN;
+  const shown = all.filter((b) => (who === 'all' || (who === 'partner') === b.partner) && batchMatches(b, q));
+
+  // One chip per recipient: how many emails and how many numbers they still hold.
+  const people = new Map<string, { name: string; partner: boolean; emails: number; held: number }>();
+  for (const b of shown) {
+    const k = `${b.partner ? 't' : 'b'}:${b.name}`;
+    const p = people.get(k) ?? { name: b.name, partner: b.partner, emails: 0, held: 0 };
+    p.emails += 1; p.held += b.held;
+    people.set(k, p);
+  }
+  const cols = showIpo ? 7 : 6;
+
   return (
-    <div style={{ overflowX: 'auto' }}>
-      <table className="table ser-tbl">
-        <thead><tr><th>Date</th>{showIpo && <th>IPO</th>}<th>Given to</th><th>Type</th><th>From – To</th><th className="num">Count</th><th>Email</th><th>Given by</th><th /></tr></thead>
-        <tbody>
-          {rows.map((a) => (
-            <tr key={a.id} style={a.status === 'cancelled' ? { opacity: 0.6 } : undefined}>
-              <td style={{ whiteSpace: 'nowrap' }}>{when(a.createdAt)}</td>
-              {showIpo && <td>{a.ipoSymbol}</td>}
-              <td>{a.brokerName}{a.recipientType === 'partner' && <span className="st brand" style={{ marginLeft: 6 }}>Partner{a.partnerCode ? ` ${a.partnerCode}` : ''}</span>}<div className="muted" style={{ fontSize: 12 }}>{a.toEmails}{a.ccEmails ? ` · cc ${a.ccEmails}` : ''}</div></td>
-              <td>{kindLabel(a.kind)}<div className="muted" style={{ fontSize: 12 }}>{a.member}{a.printerName ? ` · printer ${a.printerName}` : ''}{(inBatch.get(a.batchId) ?? 1) > 1 ? ` · one email with ${inBatch.get(a.batchId)} lines` : ''}</div></td>
-              <td className="mono" style={{ whiteSpace: 'nowrap' }}>{range(a.from, a.to, a.width)}</td>
-              <td className="num">{n(a.count)}</td>
-              <td><EmailChip a={a} />{a.status === 'cancelled' && a.cancelReason && <div className="muted" style={{ fontSize: 12 }}>{a.cancelReason}</div>}</td>
-              <td>{a.createdByName ?? '—'}</td>
-              <td style={{ whiteSpace: 'nowrap' }}>
-                {a.status !== 'cancelled' && <>
-                  <button className="btn btn-ghost btn-sm" onClick={() => onResend(a)}>{a.emailStatus === 'sent' ? 'Resend' : 'Send'}</button>
-                  <button className="btn btn-ghost btn-sm" onClick={() => onCancel(a)}>Cancel</button>
-                </>}
-              </td>
-            </tr>
+    <div className="sga">
+      <div className="sga-bar">
+        <div className="seg" role="group" aria-label="Show">
+          <button type="button" className={who === 'all' ? 'on' : ''} onClick={() => setWho('all')}>All <span className="sga-n">{all.length}</span></button>
+          <button type="button" className={who === 'broker' ? 'on' : ''} onClick={() => setWho('broker')} disabled={!brokersN}>Brokers <span className="sga-n">{brokersN}</span></button>
+          <button type="button" className={who === 'partner' ? 'on' : ''} onClick={() => setWho('partner')} disabled={!partnersN}>Partners <span className="sga-n">{partnersN}</span></button>
+        </div>
+        <input className="input sga-search" type="search" placeholder="Search name, email or an application number" aria-label="Search" value={q} onChange={(e) => setQ(e.target.value)} />
+      </div>
+
+      {/* only when it says something the rows do not: someone holds more than one email */}
+      {people.size > 0 && people.size < shown.length && (
+        <div className="sga-people" aria-label="Numbers held by each recipient">
+          {[...people.values()].sort((a, b) => b.held - a.held).map((p) => (
+            <span key={`${p.partner}${p.name}`} className="sga-person">
+              <b>{p.name}</b>
+              <span className={`sga-tag${p.partner ? ' partner' : ''}`}>{p.partner ? 'Partner' : 'Broker'}</span>
+              <span className="sga-person-n">{p.emails} {p.emails === 1 ? 'email' : 'emails'} · {n(p.held)} numbers</span>
+            </span>
           ))}
-        </tbody>
-      </table>
+        </div>
+      )}
+
+      <div className="sga-wrap">
+        <table className="table sga-tbl">
+          <thead>
+            <tr>
+              <th className="sga-chev-h" aria-label="Details" />
+              <th>Date</th>
+              {showIpo && <th>IPO</th>}
+              <th>Given to</th>
+              <th>Numbers given</th>
+              <th className="num">Total</th>
+              <th>Email</th>
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map((b) => {
+              const isOpen = open === b.key;
+              const allCancelled = b.active === 0;
+              return (
+                <Fragment key={b.key}>
+                  <tr className={`sga-row${isOpen ? ' open' : ''}${allCancelled ? ' gone' : ''}`} onClick={() => setOpen(isOpen ? null : b.key)}>
+                    <td className="sga-chev">
+                      <button type="button" aria-expanded={isOpen} aria-label={isOpen ? 'Hide details' : 'Show details'} onClick={(e) => { e.stopPropagation(); setOpen(isOpen ? null : b.key); }}>
+                        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                      </button>
+                    </td>
+                    <td className="sga-date">{dayOnly(b.createdAt)}<small>{timeOnly(b.createdAt)}</small></td>
+                    {showIpo && <td className="sga-ipo">{b.ipos.join(', ') || '—'}</td>}
+                    <td className="sga-who">
+                      <b>{b.name}</b>
+                      <span className={`sga-tag${b.partner ? ' partner' : ''}`}>{b.partner ? `Partner${b.partnerCode ? ` · ${b.partnerCode}` : ''}` : 'Broker'}</span>
+                    </td>
+                    <td className="sga-lines">
+                      {b.lines.map((l) => (
+                        <div key={l.id} className={`sga-line${l.status === 'cancelled' ? ' gone' : ''}`}>
+                          <span className="sga-kind">{kindLabel(l.kind)}</span>
+                          <span className="sga-rng">{range(l.from, l.to, l.width)}</span>
+                          <span className="sga-cnt">{n(l.count)}</span>
+                        </div>
+                      ))}
+                    </td>
+                    <td className="num sga-total">{allCancelled ? <span className="muted">0</span> : n(b.held)}</td>
+                    <td className="sga-mail" onClick={(e) => e.stopPropagation()}>
+                      <EmailChip a={b.head} />
+                      {!allCancelled && <button type="button" className="btn btn-ghost btn-sm" onClick={() => onResend(b.head)}>{b.head.emailStatus === 'sent' ? 'Resend' : 'Send'}</button>}
+                    </td>
+                  </tr>
+                  {isOpen && (
+                    <tr className="sga-detail">
+                      <td colSpan={cols}>
+                        <div className="sga-panel">
+                          <dl className="sga-dl">
+                            <div><dt>To</dt><dd>{b.head.toEmails || '—'}</dd></div>
+                            <div><dt>CC</dt><dd>{b.head.ccEmails || '—'}</dd></div>
+                            <div><dt>Reply-To</dt><dd>{b.head.replyTo || '—'}</dd></div>
+                            <div><dt>Subject</dt><dd>{b.head.subject || 'Standard subject'}</dd></div>
+                            <div><dt>Sent</dt><dd>{b.head.sentAt ? `${when(b.head.sentAt)}${b.head.sendCount > 1 ? ` · ${b.head.sendCount} times` : ''}` : '—'}{b.head.emailError && <span className="sga-err">{b.head.emailError}</span>}</dd></div>
+                            <div><dt>Given by</dt><dd>{b.createdByName ?? '—'} · {when(b.createdAt)}</dd></div>
+                            {new Set(b.lines.map((l) => l.member)).size === 1 && <div><dt>Member</dt><dd>{b.lines[0].member || '—'}</dd></div>}
+                            {b.head.note && <div><dt>Note</dt><dd>{b.head.note}</dd></div>}
+                          </dl>
+                          <div className="sga-sub-wrap">
+                            <table className="table sga-sub">
+                              <thead><tr><th>Form type</th>{new Set(b.lines.map((l) => l.member)).size > 1 && <th>Member</th>}<th>Printer</th><th>From – To</th><th className="num">Count</th><th>Status</th><th /></tr></thead>
+                              <tbody>
+                                {b.lines.map((l) => (
+                                  <tr key={l.id} className={l.status === 'cancelled' ? 'gone' : undefined}>
+                                    <td className="sga-nw">{kindLabel(l.kind)}</td>
+                                    {new Set(b.lines.map((x) => x.member)).size > 1 && <td>{l.member || '—'}</td>}
+                                    <td>{l.printerName || '—'}</td>
+                                    <td className="mono">{range(l.from, l.to, l.width)}</td>
+                                    <td className="num">{n(l.count)}</td>
+                                    <td>
+                                      {l.status === 'cancelled'
+                                        ? <><span className="st mut">Cancelled{l.returnedToPool ? ' · returned to pool' : ''}</span>{(l.cancelReason || l.cancelledByName) && <small className="sga-why">{[l.cancelReason, l.cancelledByName && `by ${l.cancelledByName}`].filter(Boolean).join(' · ')}</small>}</>
+                                        : <span className="st ok">Held</span>}
+                                    </td>
+                                    <td className="sga-act">{l.status !== 'cancelled' && <button type="button" className="btn btn-ghost btn-sm" onClick={() => onCancel(l)}>Cancel line</button>}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
+              );
+            })}
+            {!shown.length && <tr><td colSpan={cols} className="sga-none">Nothing matches. Clear the search or pick All.</td></tr>}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }
@@ -644,7 +806,7 @@ function RecordsView({ brokers, partners, ipos, push }: { brokers: SeriesBroker[
       <div className="card">
         <div className="card-head">
           <h3>Allocations</h3>
-          <span className="muted" style={{ fontSize: 13 }}>{rows ? `${n(rows.length)} records · ${n(totals)} numbers held` : ''}</span>
+          <span className="muted" style={{ fontSize: 13 }}>{rows ? `${n(new Set(rows.map((r) => r.batchId || r.id)).size)} emails · ${n(rows.length)} lines · ${n(totals)} numbers held` : ''}</span>
         </div>
         {!rows ? <Loader /> : <AllocTable rows={rows} showIpo onResend={setResend} onCancel={setCancel} />}
       </div>
@@ -693,7 +855,8 @@ function BrokersView({ brokers, push, reload }: { brokers: SeriesBroker[] | null
 function BrokerModal({ b, onClose, push, onDone }: { b: SeriesBroker | null; onClose: () => void; push: Push; onDone: (saved?: SeriesBroker) => void }) {
   const [f, setF] = useState({
     name: b?.name ?? '', contactPerson: b?.contactPerson ?? '', mobile: b?.mobile ?? '',
-    emails: b?.emails ?? '', defaultCc: b?.defaultCc ?? '', notes: b?.notes ?? '', active: b?.active ?? true,
+    // a NEW broker starts with our own address in CC (Sir, 2026-12-11); editing keeps whatever the broker has
+    emails: b?.emails ?? '', defaultCc: b ? (b.defaultCc ?? '') : NEW_BROKER_CC, notes: b?.notes ?? '', active: b?.active ?? true,
   });
   const [busy, setBusy] = useState(false);
   const set = (k: keyof typeof f, v: any) => setF((x) => ({ ...x, [k]: v }));

@@ -1,12 +1,14 @@
 /**
- * The "new DRHPs filed" email (operator, 2026-12-11): one notice per pass that
+ * The "new DRHPs / RHPs filed" email (operator, 2026-12-11): one notice per pass that
  * found new draft offer documents, one card per company with what Claude read
  * from the cover pages — issue size, BRLMs, registrar, website, promoters,
  * exchanges, face value, mechanism. Pure, so the wording is tested apart from
  * the mailer. Same frame as the approval email.
  *
  * Operator decisions, 2026-12-11:
- *  - DRHP (and updated DRHP) only; the RHP stage is not emailed.
+ *  - DRHP and updated DRHP, and (same day, Sir) the RHP with its dates, price
+ *    band and lot when the cover pages state them. The final prospectus is not
+ *    emailed: by then the IPO is live in the catalogue.
  *  - A draft whose cover pages could not be read is still emailed after 24
  *    hours, without the details and saying so, so no filing is missed silently.
  *  - The company logo is shown beside the name when one was found.
@@ -20,7 +22,7 @@ export interface DrhpItem {
   board: string;
   /** the draft's filing date (YYYY-MM-DD) */
   filedOn: string | null;
-  /** drhp | udrhp */
+  /** drhp | udrhp | rhp */
   kind: string;
   /** the draft itself: the PDF when SEBI gave one, else its filing page */
   docUrl: string | null;
@@ -53,6 +55,11 @@ export function drhpFacts(d: PipelineDetails | null): { label: string; value: st
   const out: { label: string; value: string; link?: string }[] = [];
   const size = pipelineSizeText(d);
   if (size) out.push({ label: 'Issue size', value: size });
+  if (d.priceBand) out.push({ label: d.priceBand.min === d.priceBand.max ? 'Issue price' : 'Price band', value: d.priceBand.min === d.priceBand.max ? `₹${d.priceBand.max}` : `₹${d.priceBand.min} – ₹${d.priceBand.max}` });
+  if (d.lotSize) out.push({ label: 'Lot size', value: `${d.lotSize.toLocaleString('en-IN')} shares` });
+  if (d.anchorDate) out.push({ label: 'Anchor bid', value: day(d.anchorDate) ?? d.anchorDate });
+  if (d.openDate) out.push({ label: 'Opens', value: day(d.openDate) ?? d.openDate });
+  if (d.closeDate) out.push({ label: 'Closes', value: day(d.closeDate) ?? d.closeDate });
   if (d.brlms?.length) out.push({ label: d.brlms.length === 1 ? 'BRLM' : 'BRLMs', value: d.brlms.join(', ') });
   if (d.registrar) out.push({ label: 'Registrar', value: d.registrar });
   if (d.website) {
@@ -63,11 +70,20 @@ export function drhpFacts(d: PipelineDetails | null): { label: string; value: st
   if (d.exchanges?.length) out.push({ label: 'Exchanges', value: d.exchanges.join(', ') });
   if (typeof d.faceValue === 'number' && d.faceValue > 0) out.push({ label: 'Face value', value: `₹${d.faceValue}` });
   if (d.mechanism) out.push({ label: 'Mechanism', value: d.mechanism === 'book built' ? 'Book built' : 'Fixed price' });
+  if (d.employeeDiscount) out.push({ label: 'Employee discount', value: `₹${d.employeeDiscount} per share` });
   return out;
 }
 
 const regulator = (i: DrhpItem) => (i.board === 'sme' ? 'NSE Emerge' : 'SEBI');
-const draftWord = (i: DrhpItem) => (i.kind === 'udrhp' ? 'Updated DRHP' : 'DRHP');
+const draftWord = (i: DrhpItem) => (i.kind === 'rhp' ? 'RHP' : i.kind === 'udrhp' ? 'Updated DRHP' : 'DRHP');
+
+/** "1 new DRHP and 2 new RHPs" — an updated DRHP counts as a DRHP. */
+export function offerCountText(items: { kind: string }[]): string {
+  const rhp = items.filter((i) => i.kind === 'rhp').length;
+  const drhp = items.length - rhp;
+  const part = (k: number, w: string) => `${k} new ${w}${k === 1 ? '' : 's'}`;
+  return [drhp ? part(drhp, 'DRHP') : '', rhp ? part(rhp, 'RHP') : ''].filter(Boolean).join(' and ');
+}
 
 function card(i: DrhpItem, first: boolean): string {
   const sme = i.board === 'sme';
@@ -115,8 +131,11 @@ export function drhpEmail(items: DrhpItem[]): DrhpMail | null {
   const list = items.filter((i) => { const k = `${i.board}|${i.company}`; if (seen.has(k)) return false; seen.add(k); return true; });
   if (!list.length) return null;
   const n = list.length;
-  const subject = `IPO pipeline: ${n} new DRHP${n === 1 ? '' : 's'} — ${list.slice(0, 2).map((i) => i.company).join(', ')}${n > 2 ? ` and ${n - 2} more` : ''}`;
-  const intro = `${n === 1 ? 'A company has' : `${n} companies have`} filed a draft offer document.`;
+  const counts = offerCountText(list);
+  const subject = `IPO pipeline: ${counts} — ${list.slice(0, 2).map((i) => i.company).join(', ')}${n > 2 ? ` and ${n - 2} more` : ''}`;
+  const allRhp = list.every((i) => i.kind === 'rhp'), noRhp = list.every((i) => i.kind !== 'rhp');
+  const what = allRhp ? (n === 1 ? 'a red herring prospectus (RHP)' : 'red herring prospectuses (RHPs)') : noRhp ? (n === 1 ? 'a draft offer document' : 'draft offer documents') : 'offer documents';
+  const intro = `${n === 1 ? 'A company has' : `${n} companies have`} filed ${what}.`;
 
   const text = [
     intro,
@@ -136,7 +155,7 @@ export function drhpEmail(items: DrhpItem[]): DrhpMail | null {
     title: subject,
     label: 'IPO pipeline',
     rows: `<tr><td style="padding:24px 28px 6px;">`
-      + `<div style="${FONT}font-size:22px;line-height:1.3;font-weight:bold;color:${C.ink};">${n} new DRHP${n === 1 ? '' : 's'}</div>`
+      + `<div style="${FONT}font-size:22px;line-height:1.3;font-weight:bold;color:${C.ink};">${esc(counts.charAt(0).toUpperCase() + counts.slice(1))}</div>`
       + `<div style="${FONT}font-size:14px;line-height:1.55;color:${C.muted};margin-top:6px;">${esc(intro)}</div>`
       + `</td></tr>`
       + `<tr><td style="padding:10px 0 4px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">`

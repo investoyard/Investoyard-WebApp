@@ -87,6 +87,18 @@ export interface PipelineDetails extends PipelineSize {
   exchanges: string[];
   faceValue?: number;
   mechanism?: 'book built' | 'fixed price';
+  /**
+   * From an RHP's cover pages, when stated (2026-12-11). An RHP usually carries
+   * the bid/offer dates; the price band and lot size often come later in the
+   * price-band advertisement, so they are frequently absent. Dates YYYY-MM-DD.
+   */
+  anchorDate?: string;
+  openDate?: string;
+  closeDate?: string;
+  priceBand?: { min: number; max: number };
+  lotSize?: number;
+  /** ₹ per share off the issue price for the employee reservation */
+  employeeDiscount?: number;
   /** the document it was read from */
   doc?: { kind: string; filedOn: string; url: string };
   readAt?: string;

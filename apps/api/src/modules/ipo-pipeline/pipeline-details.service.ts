@@ -17,6 +17,12 @@ import { isSebiBlockPage } from './sebi-parse';
 
 /** How far back a filing counts as recent (operator, 2026-12-09: 12 months). */
 export const DETAILS_RECENT_DAYS = 365;
+/**
+ * An RHP is read even when the company is already in the catalogue (2026-12-11:
+ * its dates feed the RHP email and "Fill IPO from RHP"), but only a recent one,
+ * so the catalogue's old listed IPOs are never read.
+ */
+export const RHP_LINKED_DAYS = 30;
 /** Offer documents, newest kind first when two share a date. */
 const DOC_RANK: Record<string, number> = { rhp: 4, prospectus: 3, udrhp: 2, drhp: 1 };
 const MAX_DOC_BYTES = 60 * 1024 * 1024;
@@ -48,20 +54,22 @@ export class PipelineDetailsService {
   }
 
   /**
-   * Recent, unlinked, still-active companies whose newest offer document has not
+   * Recent, still-active companies (unlinked, or linked with a recent RHP) whose newest offer document has not
    * been read yet (or whose last attempt failed more than a day ago).
    */
   async candidates(limit: number): Promise<string[]> {
     const since = new Date(Date.now() - DETAILS_RECENT_DAYS * 86_400_000).toISOString().slice(0, 10);
+    const rhpSince = new Date(Date.now() - RHP_LINKED_DAYS * 86_400_000).toISOString().slice(0, 10);
     const rows: { id: string }[] = await this.prisma.$queryRaw`
       SELECT p.id FROM "IpoPipeline" p
       JOIN LATERAL (
-        SELECT d."pdfUrl", d."filedOn" FROM "IpoPipelineDocument" d
+        SELECT d."pdfUrl", d."filedOn", d.kind FROM "IpoPipelineDocument" d
         WHERE d."pipelineId" = p.id AND d.kind IN ('drhp','udrhp','rhp','prospectus') AND coalesce(d."pdfUrl", '') <> ''
         ORDER BY d."filedOn" DESC LIMIT 1
       ) l ON true
-      WHERE p.hidden = false AND p."ipoId" IS NULL AND p.status NOT IN ('withdrawn','returned')
+      WHERE p.hidden = false AND p.status NOT IN ('withdrawn','returned')
         AND l."filedOn" >= ${since}
+        AND (p."ipoId" IS NULL OR (l.kind = 'rhp' AND l."filedOn" >= ${rhpSince}))
         AND p."detailsDocUrl" IS DISTINCT FROM l."pdfUrl"
         AND (p."detailsTriedAt" IS NULL OR p."detailsTriedAt" < now() - interval '1 day')
       ORDER BY l."filedOn" DESC

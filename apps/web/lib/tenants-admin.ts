@@ -2026,6 +2026,15 @@ export const fetchBotReport = (q: { from?: string; to?: string; path?: string })
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
 export const fetchPipelineAdmin = (q: Record<string, string>) =>
   authed<any>(`${API}/admin/ipo-pipeline?${new URLSearchParams(q).toString()}`, { method: 'GET' });
+export interface PipelineRunLog {
+  from: string; to: string; today: string;
+  summary: { runs: number; failed: number; running: number; added: number; changed: number };
+  total: number; page: number; pages: number; per: number;
+  rows: { id: string; kind: string; startedAt: string; finishedAt: string | null; ok: boolean; rows: number; added: number; changed: number; asOn: string | null; sourceUrl: string | null; problems: unknown; error: string | null }[];
+}
+/** The fetch log, paged: day = today | yesterday | 7d | 30d | YYYY-MM-DD; kind = lists | status | sme | yearly | details */
+export const fetchPipelineRuns = (q: Record<string, string>) =>
+  authed<PipelineRunLog>(`${API}/admin/ipo-pipeline/runs?${new URLSearchParams(q).toString()}`, { method: 'GET' });
 export const fetchPipelineDetail = (id: string) =>
   authed<any>(`${API}/admin/ipo-pipeline/detail?id=${encodeURIComponent(id)}`, { method: 'GET' });
 export const updatePipeline = (body: { id: string; ipoSymbol?: string | null; hidden?: boolean; board?: string; note?: string | null; clearReview?: boolean }) =>
@@ -2043,6 +2052,9 @@ export const readPipelineDetails = (id: string) =>
 export const setPipelineLogo = (id: string, action: 'upload' | 'remove' | 'auto', logoUrl?: string) =>
   authed<any>(`${API}/admin/ipo-pipeline/logo`, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ id, action, logoUrl }) });
 /** Create the IPO hidden, prefilled from the DRHP, and link it. */
+/** Copy what the read RHP states into the linked IPO — only into fields it has empty. */
+export const fillIpoFromPipeline = (id: string) =>
+  authed<{ filled: string[]; detail: any }>(`${API}/admin/ipo-pipeline/fill-ipo`, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ id }) });
 export const addPipelineToCatalogue = (id: string, symbol: string, name: string) =>
   authed<{ symbol: string; ipoId: string; detail: any }>(`${API}/admin/ipo-pipeline/add-to-catalogue`, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ id, symbol, name }) });
 export const runPipeline = (kind: 'lists' | 'status' | 'backfill' | 'sme' | 'yearly' | 'details') =>

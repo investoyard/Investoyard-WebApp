@@ -102,29 +102,7 @@ export default function IpoPipelineAdmin() {
         </div>
       </div>
 
-      {showLog && (
-        <Modal title="Fetch log" sub="The latest 40 fetches, newest first" wide onClose={() => setShowLog(false)}>
-          <div style={{ overflowX: 'auto' }}>
-            <table className="table">
-              <thead><tr><th>Run</th><th>Started</th><th>Result</th><th>Read</th><th>Added</th><th>Changed</th><th>Note</th></tr></thead>
-              <tbody>
-                {runs.map((r: any) => (
-                  <tr key={r.id}>
-                    <td>{RUN_LABEL[r.kind] ?? r.kind}{r.asOn ? <span className="muted"> · {/^\d{4}-\d{4}$/.test(r.asOn) ? `FY ${r.asOn}` : `as on ${pipelineDate(r.asOn)}`}</span> : null}</td>
-                    <td>{when(r.startedAt)}</td>
-                    <td>{!r.finishedAt ? <span className="st mut">Running</span> : r.ok ? <span className="st ok">OK</span> : <span className="st bad">Failed</span>}</td>
-                    <td className="mono">{r.rows}</td>
-                    <td className="mono">{r.added}</td>
-                    <td className="mono">{r.changed}</td>
-                    <td style={{ maxWidth: 420, whiteSpace: 'normal', fontSize: 12.5 }}>{r.error ?? (Array.isArray(r.problems) ? r.problems.join(' ') : '')}</td>
-                  </tr>
-                ))}
-                {!runs.length && <tr><td colSpan={7} className="muted">No fetch has run yet. The first one starts two minutes after the API starts.</td></tr>}
-              </tbody>
-            </table>
-          </div>
-        </Modal>
-      )}
+      {showLog && <FetchLog onClose={() => setShowLog(false)} />}
 
       {canManage && <BulkAttach onDone={load} />}
 
@@ -259,6 +237,9 @@ function PipelineDetail({ id, canManage, onSaved }: { id: string; canManage: boo
       <DrhpPanel d={d} canManage={canManage} onChanged={(x) => { setD(x); onSaved(); }} />
       {canManage && !d.ipoSymbol && d.catalogueDraft && (
         <AddToCatalogue d={d} onAdded={(x) => { setD(x); setSymbol(x.ipoSymbol ?? ''); onSaved(); }} />
+      )}
+      {canManage && d.ipoSymbol && d.fillPlan && d.fillPlan.rows.length > 0 && (
+        <FillFromRhp d={d} onFilled={(x) => { setD(x); onSaved(); }} />
       )}
       {canManage && d.ipoSymbol && (d.attachPlan?.length ?? 0) > 0 && (
         <AttachDocs plan={d.attachPlan} symbol={d.ipoSymbol} onAttach={async (types) => {
@@ -464,10 +445,70 @@ function AddToCatalogue({ d, onAdded }: { d: any; onAdded: (detail: any) => void
           )) : '—'}
         </dd>
         <dt className="muted">Registrar</dt><dd style={{ margin: 0 }}>{dr.registrar ? (dr.registrar.master ?? dr.registrar.name) : '—'}{dr.registrar && !dr.registrar.master && <span className="st warn" style={{ marginLeft: 4 }}>not in master</span>}</dd>
+        {(dr.openDate || dr.closeDate) && <><dt className="muted">Dates (RHP)</dt><dd style={{ margin: 0 }}>{[dr.anchorDate && `Anchor ${pipelineDate(dr.anchorDate)}`, dr.openDate && `Opens ${pipelineDate(dr.openDate)}`, dr.closeDate && `Closes ${pipelineDate(dr.closeDate)}`].filter(Boolean).join(' · ')}</dd></>}
+        {dr.priceBand && <><dt className="muted">Price band</dt><dd style={{ margin: 0 }}>{dr.priceBand.min === dr.priceBand.max ? `₹${dr.priceBand.max}` : `₹${dr.priceBand.min} – ₹${dr.priceBand.max}`}</dd></>}
+        {dr.lotSize && <><dt className="muted">Lot size</dt><dd style={{ margin: 0 }}>{dr.lotSize} shares</dd></>}
         <dt className="muted">Documents</dt><dd style={{ margin: 0 }}>{(dr.documents as any[]).length ? (dr.documents as any[]).map((x) => x.type).join(', ') : '—'}</dd>
         <dt className="muted">Logo</dt><dd style={{ margin: 0 }}>{dr.logoUrl ? 'Yes' : '—'}</dd>
       </dl>
       {newLeads.length > 0 && <p className="muted" style={{ margin: 0, fontSize: 12 }}>{newLeads.join(', ')} will be added to Masters → Lead Managers, so the IPO form can show them.</p>}
+    </div>
+  );
+}
+
+const FILL_CHIP: Record<string, [string, string]> = {
+  fill: ['st ok', 'Will fill'],
+  same: ['st mut', 'Same'],
+  differs: ['st warn', 'Differs — not changed'],
+};
+
+/**
+ * "Fill IPO from RHP" (Sir, 2026-12-11): what the read document states against
+ * the linked IPO. Only fields the IPO has EMPTY are filled; a field that
+ * differs is shown so someone can check it, and is never overwritten.
+ */
+function FillFromRhp({ d, onFilled }: { d: any; onFilled: (detail: any) => void }) {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const rows: any[] = d.fillPlan.rows;
+  const toFill = rows.filter((r) => r.state === 'fill');
+  const differs = rows.filter((r) => r.state === 'differs');
+  const from = d.fillPlan.docKind === 'rhp' ? 'RHP' : d.fillPlan.docKind === 'prospectus' ? 'prospectus' : d.fillPlan.docKind === 'udrhp' ? 'updated DRHP' : 'DRHP';
+  const go = async () => {
+    setBusy(true);
+    try {
+      const r = await api.fillIpoFromPipeline(d.id);
+      onFilled(r.detail);
+      toast.push(`Filled ${r.filled.length} field${r.filled.length === 1 ? '' : 's'} on ${d.ipoSymbol}. Check them on the IPO form; the public page changes after the next site rebuild.`, 'ok');
+    } catch (e: any) { toast.push(e.message, 'err'); } finally { setBusy(false); }
+  };
+  return (
+    <div className="panel" style={{ padding: 14, display: 'grid', gap: 10 }}>
+      <h4 style={{ margin: 0 }}>Fill {d.ipoSymbol} from the {from}</h4>
+      <p className="muted" style={{ margin: 0, fontSize: 12.5 }}>
+        What the {from}{d.fillPlan.docFiledOn ? ` of ${pipelineDate(d.fillPlan.docFiledOn)}` : ''} states, read by Claude from its cover pages. Only fields that are <b>empty</b> on the IPO are filled; nothing your team typed is overwritten.
+        {differs.length > 0 && ` ${differs.length} field${differs.length === 1 ? ' differs' : 's differ'} from the IPO — check ${differs.length === 1 ? 'it' : 'them'} on the IPO form.`}
+      </p>
+      <div style={{ overflowX: 'auto' }}>
+        <table className="table" style={{ fontSize: 13 }}>
+          <thead><tr><th>Field</th><th>On the IPO now</th><th>In the {from}</th><th /></tr></thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.key}>
+                <td>{r.label}</td>
+                <td>{r.ipo || <span className="muted">empty</span>}</td>
+                <td>{r.rhp}</td>
+                <td><span className={FILL_CHIP[r.state][0]}>{FILL_CHIP[r.state][1]}</span></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div>
+        <button className="btn btn-primary btn-sm" disabled={busy || !toFill.length} onClick={go}>
+          {busy ? 'Filling…' : toFill.length ? `Fill ${toFill.length} empty field${toFill.length === 1 ? '' : 's'}` : 'Nothing to fill'}
+        </button>
+      </div>
     </div>
   );
 }
@@ -545,5 +586,117 @@ function BulkAttach({ onDone }: { onDone: () => void }) {
         an existing DRHP, RHP or prospectus is never replaced.
       </p>
     </div>
+  );
+}
+
+/* ── Fetch log (2026-12-11) ───────────────────────────────────────────────
+ * Paged from the server, Today by default. About 40 fetches run a day (document
+ * reading every 30 minutes, the lists every 3 hours), so a single "latest 40"
+ * list was a jumble of one day with nothing to narrow it. */
+
+const LOG_DAYS: [string, string][] = [['today', 'Today'], ['yesterday', 'Yesterday'], ['7d', 'Last 7 days'], ['30d', 'Last 30 days']];
+const LOG_KINDS: [string, string][] = [['', 'All fetches'], ['lists', 'SEBI DRHP / RHP lists'], ['status', 'SEBI status report'], ['sme', 'NSE SME list'], ['yearly', 'SEBI yearly files'], ['details', 'Reading offer documents']];
+const timeOnly = (d: string) => new Date(d).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
+const took = (a: string, b: string | null) => {
+  if (!b) return '';
+  const s = Math.max(0, Math.round((+new Date(b) - +new Date(a)) / 1000));
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
+};
+const runNote = (r: api.PipelineRunLog['rows'][number]) =>
+  r.error ?? (Array.isArray(r.problems) ? (r.problems as string[]).join(' ') : '');
+
+function FetchLog({ onClose }: { onClose: () => void }) {
+  const [day, setDay] = useState('today');
+  const [kind, setKind] = useState('');
+  const [failed, setFailed] = useState(false);
+  const [page, setPage] = useState(1);
+  const [per, setPer] = useState(25);
+  const [log, setLog] = useState<api.PipelineRunLog | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [openNote, setOpenNote] = useState<string | null>(null);
+
+  useEffect(() => { setPage(1); }, [day, kind, failed, per]);
+  useEffect(() => {
+    let live = true;
+    setErr(null);
+    api.fetchPipelineRuns({ day, ...(kind ? { kind } : {}), ...(failed ? { failed: '1' } : {}), page: String(page), per: String(per) })
+      .then((r) => { if (live) setLog(r); })
+      .catch((e) => { if (live) setErr(e.message); });
+    return () => { live = false; };
+  }, [day, kind, failed, page, per]);
+
+  const oneDay = !!log && log.from === log.to;
+  const isPreset = LOG_DAYS.some(([k]) => k === day);
+  const span = !log ? '' : oneDay ? (log.from === log.today ? 'Today' : pipelineDate(log.from)) : `${pipelineDate(log.from)} – ${pipelineDate(log.to)}`;
+  const sm = log?.summary;
+
+  return (
+    <Modal title="Fetch log" sub="Every fetch from SEBI and NSE, newest first. Times are India time." width={980} onClose={onClose}>
+      <div className="plog-bar">
+        <div className="seg" role="group" aria-label="Day">
+          {LOG_DAYS.map(([k, label]) => <button key={k} type="button" className={day === k ? 'on' : ''} onClick={() => setDay(k)}>{label}</button>)}
+        </div>
+        <input type="date" className="input plog-date" aria-label="Pick a day" value={isPreset ? '' : day} max={log?.today}
+          onChange={(e) => setDay(e.target.value || 'today')} />
+        <select className="input plog-kind" aria-label="Fetch type" value={kind} onChange={(e) => setKind(e.target.value)}>
+          {LOG_KINDS.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+        </select>
+        <label className="plog-check"><input type="checkbox" checked={failed} onChange={(e) => setFailed(e.target.checked)} /> Failed only</label>
+      </div>
+
+      {err && <div className="banner bad" style={{ marginBottom: 10 }}><span>{err}</span></div>}
+
+      {sm && (
+        <div className="plog-sum">
+          <b>{span}</b>
+          <span>{sm.runs} {sm.runs === 1 ? 'fetch' : 'fetches'}</span>
+          {sm.failed > 0 ? <span className="st bad">{sm.failed} failed</span> : <span className="st ok">0 failed</span>}
+          {sm.running > 0 && <span className="st mut">{sm.running} running</span>}
+          <span>{sm.added} new {sm.added === 1 ? 'record' : 'records'}</span>
+          <span>{sm.changed} changed</span>
+        </div>
+      )}
+
+      {!log ? <Loader /> : (
+        <>
+          <div className="plog-wrap">
+            <table className="table plog-tbl">
+              <thead><tr><th>{oneDay ? 'Time' : 'When'}</th><th>Fetch</th><th>Result</th><th>Records</th><th>Note</th></tr></thead>
+              <tbody>
+                {log.rows.map((r) => {
+                  const note = runNote(r);
+                  const long = note.length > 110;
+                  const sub = r.asOn ? (/^\d{4}-\d{4}$/.test(r.asOn) ? `FY ${r.asOn}` : `report as on ${pipelineDate(r.asOn)}`) : '';
+                  const parts = [r.rows ? `${r.rows} read` : '', r.added ? `${r.added} new` : '', r.changed ? `${r.changed} changed` : ''].filter(Boolean);
+                  return (
+                    <tr key={r.id}>
+                      <td className="plog-when">{oneDay ? timeOnly(r.startedAt) : when(r.startedAt)}{took(r.startedAt, r.finishedAt) && <small>took {took(r.startedAt, r.finishedAt)}</small>}</td>
+                      <td><b className="plog-name">{RUN_LABEL[r.kind] ?? r.kind}</b>{sub && <small className="plog-sub">{sub}</small>}</td>
+                      <td>{!r.finishedAt ? <span className="st mut">Running</span> : r.ok ? <span className="st ok">OK</span> : <span className="st bad">Failed</span>}</td>
+                      <td className="plog-rec">{parts.length ? parts.join(' · ') : <span className="plog-none">nothing new</span>}</td>
+                      <td className={`plog-note${r.ok ? '' : ' bad'}`}>
+                        {!note ? <span className="muted">—</span> : long && openNote !== r.id
+                          ? <>{note.slice(0, 110)}… <button type="button" className="plog-more" onClick={() => setOpenNote(r.id)}>more</button></>
+                          : <>{note}{long && <> <button type="button" className="plog-more" onClick={() => setOpenNote(null)}>less</button></>}</>}
+                      </td>
+                    </tr>
+                  );
+                })}
+                {!log.rows.length && (
+                  <tr><td colSpan={5} className="muted" style={{ padding: '22px 14px', textAlign: 'center' }}>
+                    {failed ? 'No failed fetch in this period.' : 'No fetch ran in this period.'}
+                  </td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+          {log.total > 0 && (
+            <Pager page={log.page} pages={log.pages} per={log.per} total={log.total}
+              from={(log.page - 1) * log.per + 1} to={Math.min(log.page * log.per, log.total)}
+              onPage={setPage} onPer={setPer} />
+          )}
+        </>
+      )}
+    </Modal>
   );
 }
