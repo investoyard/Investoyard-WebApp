@@ -9,7 +9,7 @@
  *   Templates  the post wording, one row per version. The starter set is
  *              imported as drafts; approval comes in step 2.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   CAMPAIGN_FORMATS, CAMPAIGN_LANG_LABEL, CAMPAIGN_PLACEHOLDERS, CAMPAIGN_PLATFORMS, CAMPAIGN_POST_TYPES, CAMPAIGN_SHARED_LISTS,
   CAMPAIGN_TEMPLATE_CHECKLIST, campaignTemplateChecks, fillCampaignSample, templatePlaceholders, xLength,
@@ -24,10 +24,12 @@ import { Modal } from '@/components/ui/Modal';
 import { Toasts, useToast } from '@/components/ui/Toast';
 import { CampaignSettingsEditor } from '@/components/admin/CampaignSettingsEditor';
 import * as api from '@/lib/tenants-admin';
-import type { CampaignApprovalRow, CampaignPlanRow, CampaignTemplateDetail, CampaignTemplateRow } from '@/lib/tenants-admin';
+import type { CampaignApprovalRow, CampaignDueRow, CampaignPlanRow, CampaignTemplateDetail, CampaignTemplateRow } from '@/lib/tenants-admin';
 import { CAMPAIGN_STATUS } from '@/lib/campaignUi';
+import { drawImageGroups, imageGroups } from '@/lib/campaignImages';
 
-type Tab = 'ipos' | 'approvals' | 'plans' | 'templates';
+type Tab = 'due' | 'ipos' | 'approvals' | 'plans' | 'templates';
+const TABS: Tab[] = ['due', 'ipos', 'approvals', 'plans', 'templates'];
 type Push = (text: string, tone?: 'ok' | 'err') => void;
 const when = (d?: string | null) => (d ? new Date(d).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—');
 const tierClass = (key: string) => (key === 'silver' ? 'cmp-silver' : key === 'gold' ? 'cmp-gold' : key === 'platinum' ? 'cmp-plat' : '');
@@ -35,17 +37,20 @@ const tierClass = (key: string) => (key === 'silver' ? 'cmp-silver' : key === 'g
 export default function CampaignsAdmin() {
   const me = useOperator();
   const toast = useToast();
-  const [tab, setTab] = useState<Tab>('ipos');
+  const [tab, setTab] = useState<Tab>('due');
+  // ?tab=approvals etc., from the bell and the dashboard
+  useEffect(() => { const q = new URLSearchParams(window.location.search).get('tab') as Tab | null; if (q && TABS.includes(q)) setTab(q); }, []);
   if (!operatorCan(me, 'campaign.view')) return <NoAccess />;
   const canEdit = operatorCan(me, 'campaign.templates');
   return (
     <div>
       <PageHead title="Campaigns" sub="Social media posts for each IPO, built from its data." />
       <div className="seg" role="tablist" style={{ marginBottom: 16 }}>
-        {([['ipos', 'IPOs'], ['approvals', 'Approvals'], ['plans', 'Plans'], ['templates', 'Templates']] as [Tab, string][]).map(([k, l]) => (
+        {([['due', 'Posts due'], ['ipos', 'IPOs'], ['approvals', 'Approvals'], ['plans', 'Plans'], ['templates', 'Templates']] as [Tab, string][]).map(([k, l]) => (
           <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>{l}</button>
         ))}
       </div>
+      {tab === 'due' && <DueView canPrepare={operatorCan(me, 'campaign.prepare')} canApprove={operatorCan(me, 'campaign.approve')} push={toast.push} />}
       {tab === 'ipos' && <IposView push={toast.push} />}
       {tab === 'approvals' && <ApprovalsView canApprove={operatorCan(me, 'campaign.approve')} meId={me?.id ?? ''} push={toast.push} />}
       {tab === 'plans' && <PlansView canEdit={canEdit} push={toast.push} />}
@@ -84,7 +89,7 @@ function IposView({ push }: { push: Push }) {
                     <td>{r.type === 'sme' ? 'SME' : 'Mainboard'}</td>
                     <td className="cmp-nw">{d(r.openDate)} – {d(r.closeDate)}</td>
                     <td>{!c ? <span className="cmp-muted">Not set up</span> : !c.enabled ? <span className="st mut">Off</span> : <span className={`cmp-tier ${tierClass(c.planKey)}`}>{c.planKey}</span>}</td>
-                    <td className="cmp-small">{c?.enabled ? <>{n('ready') + n('approved')} ready{n('needs_approval') ? <> · <b>{n('needs_approval')} need approval</b></> : null}{n('blocked') ? <> · {n('blocked')} fail a check</> : null}{n('needs_image') ? <> · {n('needs_image')} need an image</> : null} · {n('waiting_template')} awaiting template · {n('needs_data')} need data</> : '—'}</td>
+                    <td className="cmp-small">{c?.enabled ? <>{n('ready') + n('approved')} ready{n('needs_approval') ? <> · <b>{n('needs_approval')} need approval</b></> : null}{n('blocked') ? <> · {n('blocked')} fail a check</> : null}{n('held') ? <> · <b>{n('held')} held</b></> : null}{n('posted') ? <> · {n('posted')} posted</> : null}{n('needs_image') ? <> · {n('needs_image')} need an image</> : null} · {n('waiting_template')} awaiting template · {n('needs_data')} need data</> : '—'}</td>
                     <td className="cmp-nw cmp-small">{c?.nextDue ? new Date(c.nextDue).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : '—'}</td>
                     <td><a className="btn btn-ghost btn-sm" href={`/admin/campaigns/ipo?symbol=${encodeURIComponent(r.symbol)}`}>{c ? 'Open' : 'Set up'}</a></td>
                   </tr>
@@ -94,6 +99,140 @@ function IposView({ push }: { push: Push }) {
           </table>
         </div>
       </div>
+    </>
+  );
+}
+
+/* ── Posts due ─────────────────────────────────────────────────────────── */
+
+const dueTime = (iso: string) => new Date(iso).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+
+/**
+ * Every post to put out now (due within the hour, or up to a day late), across
+ * IPOs, in time order, with Copy, Download and Mark posted; held live posts with
+ * their reason, Release and Refresh figures. Missing images are drawn here
+ * automatically for someone who can prepare posts.
+ */
+function DueView({ canPrepare, canApprove, push }: { canPrepare: boolean; canApprove: boolean; push: Push }) {
+  const [rows, setRows] = useState<CampaignDueRow[] | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [drawing, setDrawing] = useState<string | null>(null);
+  const [openText, setOpenText] = useState<string | null>(null);
+  const load = useCallback(() => { api.fetchCampaignDue().then(setRows).catch((e) => push(e.message, 'err')); }, [push]);
+  useEffect(() => {
+    load();
+    const t = setInterval(() => { if (!document.hidden) load(); }, 60_000);
+    return () => clearInterval(t);
+  }, [load]);
+  const groups = useMemo(() => (rows ? imageGroups(rows.filter((r) => r.status !== 'posted'), null, null) : []), [rows]);
+  const todo = groups.filter((g) => g.need && !g.uploaded);
+  useEffect(() => {
+    if (!canPrepare || drawing || !todo.length) return;
+    let alive = true;
+    setDrawing('Drawing images…');
+    drawImageGroups(todo, (n, total) => { if (alive) setDrawing(`Drawing images ${n + 1} of ${total}…`); })
+      .catch((e) => push(`Images: ${e.message}`, 'err'))
+      .finally(() => { if (alive) { setDrawing(null); load(); } });
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canPrepare, todo.length]);
+  if (!rows) return <Loader />;
+  const act = async (key: string, fn: () => Promise<unknown>, ok: string) => {
+    setBusy(key);
+    try { await fn(); push(ok, 'ok'); load(); }
+    catch (e: any) { push(e.message, 'err'); }
+    finally { setBusy(null); }
+  };
+  const copy = async (t: string) => { try { await navigator.clipboard.writeText(t); push('Copied.', 'ok'); } catch { push('Could not copy.', 'err'); } };
+  const pending = rows.filter((r) => r.status !== 'posted');
+  const posted = rows.filter((r) => r.status === 'posted');
+  // one block per post slot and mode
+  const blocks = new Map<string, CampaignDueRow[]>();
+  for (const r of pending) {
+    const k = `${r.campaignId}|${r.slotKey}|${r.mode}`;
+    blocks.set(k, [...(blocks.get(k) ?? []), r]);
+  }
+  const plat = (p: string) => CAMPAIGN_PLATFORMS.find((x) => x.key === p)?.label ?? p;
+  const chipOf = (s: string) => { const [c, l] = CAMPAIGN_STATUS[s] ?? ['mut', s]; return <span className={`st ${c}`}>{l}</span>; };
+  return (
+    <>
+      <div className="card">
+        <div className="card-head">
+          <h3>Posts due</h3><span className="count-badge">{blocks.size}</span>
+          <span className="cmp-head-right cmp-small cmp-muted">{drawing ?? 'Due within the hour or up to a day late · refreshes every minute'}</span>
+        </div>
+        {!blocks.size ? <div className="card-pad cmp-muted">Nothing to post right now. Live subscription posts appear here at their time, once the figures are read.</div> : (
+          <div className="cmp-due">
+            {[...blocks.values()].map((list) => {
+              const p0 = list[0];
+              const held = list.filter((r) => r.status === 'held');
+              const ready = list.filter((r) => ['ready', 'approved'].includes(r.status));
+              const late = new Date(p0.dueAt).getTime() < Date.now() - 15 * 60_000;
+              const live = p0.data && (p0.data as any).live;
+              return (
+                <section key={`${p0.campaignId}|${p0.slotKey}|${p0.mode}`} className="cmp-due-block">
+                  <div className="cmp-row cmp-between">
+                    <div>
+                      <span className={`cmp-due-time${late ? ' late' : ''}`}>{dueTime(p0.dueAt)}{late ? ' · late' : ''}</span>{' '}
+                      <a href={`/admin/campaigns/ipo?symbol=${encodeURIComponent(p0.symbol ?? '')}`}><b>{p0.symbol}</b></a> · {p0.data?.label ?? p0.stageKey}
+                      {p0.kind === 'live' && <span className="cmp-live">live</span>}{p0.kind === 'milestone' && <span className="cmp-live">milestone</span>}{p0.mode === 'ghost' && <span className="cmp-ghost">ghost</span>}
+                      {live?.values?.asof && <div className="cmp-small cmp-muted">Figures as of {live.values.asof}{live.values.total_x ? ` · overall ${live.values.total_x}x` : ''}{live.released ? ` · released by ${live.released.byName ?? 'someone'}` : ''}</div>}
+                    </div>
+                    {canPrepare && ready.length > 1 && <button className="btn btn-primary btn-sm" disabled={busy === p0.id} onClick={() => act(p0.id, () => api.markCampaignPosted(ready.map((r) => r.id)), `${ready.length} marked posted.`)}>Mark all {ready.length} posted</button>}
+                  </div>
+                  {held.length > 0 && (
+                    <div className="banner bad">
+                      <span>Held: {(live?.problems ?? []).join(' ')}</span>
+                      <span className="cmp-row">
+                        {canApprove && <button className="btn btn-secondary btn-sm" disabled={busy === `rel${p0.id}`} onClick={() => act(`rel${p0.id}`, () => api.releaseCampaignPosts(held.map((r) => r.id)), 'Released.')}>Release as is</button>}
+                        {canPrepare && p0.kind === 'live' && <button className="btn btn-ghost btn-sm" disabled={busy === `ref${p0.id}`} onClick={() => act(`ref${p0.id}`, () => api.refreshCampaignFigures(held.map((r) => r.id)), 'Figures read again.')}>Read figures again</button>}
+                      </span>
+                    </div>
+                  )}
+                  <div className="cmp-due-rows">
+                    {list.map((r) => (
+                      <div key={r.id} className="cmp-due-row">
+                        <div className="cmp-due-img">{r.imageUrl ? <a href={r.imageUrl} target="_blank" rel="noreferrer"><img src={r.imageUrl} alt={`Image for ${plat(r.platform)}`} /></a> : <span className="cmp-muted cmp-small">{['instagram', 'facebook', 'whatsapp', 'x', 'linkedin'].includes(r.platform) ? 'No image yet' : 'No image'}</span>}</div>
+                        <div className="cmp-due-main">
+                          <div><b>{plat(r.platform)}</b> · {CAMPAIGN_LANG_LABEL[r.lang as 'en' | 'gu'] ?? r.lang} {chipOf(r.status)}</div>
+                          {openText === r.id ? <pre className="cmp-appr-text">{r.text}</pre> : <div className="cmp-small cmp-muted cmp-due-snip">{r.text.split('\n')[0]}</div>}
+                        </div>
+                        <div className="cmp-row cmp-due-act">
+                          <button className="btn btn-ghost btn-sm" onClick={() => setOpenText(openText === r.id ? null : r.id)}>{openText === r.id ? 'Hide' : 'Show'}</button>
+                          <button className="btn btn-ghost btn-sm" onClick={() => copy(r.text)}>Copy text</button>
+                          {r.imageUrl && <a className="btn btn-ghost btn-sm" href={r.imageUrl} download target="_blank" rel="noreferrer">Image</a>}
+                          {canPrepare && ['ready', 'approved'].includes(r.status) && <button className="btn btn-primary btn-sm" disabled={busy === r.id} onClick={() => act(r.id, () => api.markCampaignPosted([r.id]), 'Marked posted.')}>Mark posted</button>}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              );
+            })}
+          </div>
+        )}
+      </div>
+      {posted.length > 0 && (
+        <div className="card">
+          <div className="card-head"><h3>Posted in the last day</h3><span className="count-badge">{posted.length}</span></div>
+          <div style={{ overflowX: 'auto' }}>
+            <table className="table">
+              <thead><tr><th>Posted</th><th>Post</th><th>Platform</th><th>By</th><th /></tr></thead>
+              <tbody>
+                {posted.map((r) => (
+                  <tr key={r.id}>
+                    <td className="cmp-nw cmp-small">{r.postedAt ? dueTime(r.postedAt) : '—'}</td>
+                    <td><b>{r.symbol}</b> · {r.data?.label ?? r.stageKey}</td>
+                    <td className="cmp-small">{plat(r.platform)} · {CAMPAIGN_LANG_LABEL[r.lang as 'en' | 'gu'] ?? r.lang}</td>
+                    <td className="cmp-small">{r.postedByName ?? '—'}</td>
+                    <td>{canPrepare && <button className="btn btn-ghost btn-sm" disabled={busy === r.id} onClick={() => act(r.id, () => api.unmarkCampaignPosted([r.id]), 'Unmarked.')}>Undo</button>}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
     </>
   );
 }

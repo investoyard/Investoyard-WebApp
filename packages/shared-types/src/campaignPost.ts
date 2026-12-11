@@ -82,7 +82,7 @@ export function campaignTextHash(text: string): string {
 }
 
 export type CampaignPostStatus =
-  | 'needs_template' | 'needs_data' | 'waiting_template' | 'awaiting_figures' | 'blocked'
+  | 'needs_template' | 'needs_data' | 'waiting_template' | 'awaiting_figures' | 'held' | 'blocked'
   | 'rejected' | 'needs_approval' | 'approved' | 'needs_image' | 'ready';
 
 export interface PostStatusInput {
@@ -92,6 +92,8 @@ export interface PostStatusInput {
   dataMissing: string[];
   /** live figures not in yet */
   liveMissing: string[];
+  /** live figures that cannot be trusted, and nobody has released the post */
+  held?: boolean;
   checks: PostCheckResult;
   edited: boolean;
   imageUploaded: boolean;
@@ -113,6 +115,7 @@ export function campaignPostStatus(p: PostStatusInput): CampaignPostStatus {
   if (p.dataMissing.length) return 'needs_data';
   if (!p.templateApproved) return 'waiting_template';
   if (p.liveMissing.length) return 'awaiting_figures';
+  if (p.held) return 'held';
   if (p.checks.errors.length) return 'blocked';
   const hash = campaignTextHash(p.text);
   const same = (a?: { textHash: string; imageUrl: string | null } | null) => !!a && a.textHash === hash && (a.imageUrl ?? null) === (p.imageUrl ?? null);

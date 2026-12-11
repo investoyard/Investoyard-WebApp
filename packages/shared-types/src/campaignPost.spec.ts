@@ -47,6 +47,7 @@ describe('campaignPostStatus', () => {
     expect(campaignPostStatus({ ...base, dataMissing: ['upi_cutoff'] })).toBe('needs_data');
     expect(campaignPostStatus({ ...base, templateApproved: false })).toBe('waiting_template');
     expect(campaignPostStatus({ ...base, liveMissing: ['total_x'] })).toBe('awaiting_figures');
+    expect(campaignPostStatus({ ...base, held: true, checks: { errors: ['x'], warnings: [] } })).toBe('held');
     expect(campaignPostStatus({ ...base, checks: { errors: ['x'], warnings: [] } })).toBe('blocked');
     expect(campaignPostStatus({ ...base, imageUrl: null })).toBe('needs_image');
     expect(campaignPostStatus(base)).toBe('ready');

@@ -23,32 +23,9 @@ import { Toasts, useToast } from '@/components/ui/Toast';
 import { CampaignSettingsEditor } from '@/components/admin/CampaignSettingsEditor';
 import * as api from '@/lib/tenants-admin';
 import type { CampaignDetail, CampaignPostRow } from '@/lib/tenants-admin';
-import { creativeKey, creativeSize, drawCreative, type CreativeSpec } from '@/lib/campaignCreative';
+import { creativeSize } from '@/lib/campaignCreative';
+import { drawImageGroups, imageGroups } from '@/lib/campaignImages';
 import { CAMPAIGN_STATUS, campaignPreparerIds } from '@/lib/campaignUi';
-
-/** Posts that need an image drawn now: a still-image platform, image text with
- *  nothing missing, not live (figures come at post time), not finished. */
-const IMAGE_SKIP = new Set(['cancelled', 'past', 'posted', 'exported', 'needs_data', 'needs_template']);
-interface ImageGroup { key: string; spec: CreativeSpec; specKey: string; posts: CampaignPostRow[]; need: boolean; uploaded: boolean; url: string | null }
-function imageGroups(posts: CampaignPostRow[], logoUrl: string | null): ImageGroup[] {
-  const m = new Map<string, ImageGroup>();
-  for (const p of posts) {
-    const size = creativeSize(p.platform);
-    const c = p.data?.creative;
-    if (!size || !c || c.missing?.length || p.kind === 'live' || IMAGE_SKIP.has(p.status)) continue;
-    const spec: CreativeSpec = { mode: p.mode, size, lang: p.lang, headline: c.headline, subline: c.subline, points: c.points, dateText: c.dateText, footer: c.footer, logoUrl };
-    const key = `${p.slotKey}|${p.mode}|${p.lang}|${size}`;
-    const g = m.get(key) ?? { key, spec, specKey: creativeKey(spec), posts: [], need: false, uploaded: false, url: null };
-    g.posts.push(p);
-    if (p.imageSource === 'uploaded') { g.uploaded = true; g.url = p.imageUrl; }
-    else {
-      if (!g.url) g.url = p.imageUrl;
-      if (!p.imageUrl || p.checks?.imageSpec !== g.specKey) g.need = true;
-    }
-    m.set(key, g);
-  }
-  return [...m.values()];
-}
 
 const chip = (s: string) => { const [c, l] = CAMPAIGN_STATUS[s] ?? ['mut', s]; return <span className={`st ${c}`}>{l}</span>; };
 const platLabel = (p: string) => CAMPAIGN_PLATFORMS.find((x) => x.key === p)?.label ?? p;
@@ -238,7 +215,7 @@ function CampaignForm({ d, canEdit, push, reload }: { d: CampaignDetail; canEdit
 }
 
 function ImagesBar({ d, canEdit, push, reload }: { d: CampaignDetail; canEdit: boolean; push: (t: string, tone?: 'ok' | 'err') => void; reload: () => void }) {
-  const groups = useMemo(() => imageGroups(d.posts, d.ipo.logoUrl), [d.posts, d.ipo.logoUrl]);
+  const groups = useMemo(() => imageGroups(d.posts, d.campaign?.id ?? null, d.ipo.logoUrl), [d.posts, d.campaign?.id, d.ipo.logoUrl]);
   const todo = groups.filter((g) => g.need && !g.uploaded);
   const [progress, setProgress] = useState<string | null>(null);
   const [auto, setAuto] = useState(false);
@@ -246,12 +223,7 @@ function ImagesBar({ d, canEdit, push, reload }: { d: CampaignDetail; canEdit: b
     if (!d.campaign || !todo.length) return;
     let done = 0;
     try {
-      for (const g of todo) {
-        setProgress(`Drawing images ${done + 1} of ${todo.length}…`);
-        const blob = await drawCreative(g.spec);
-        await api.uploadCampaignImage({ campaignId: d.campaign.id, postIds: g.posts.map((p) => p.id), file: blob, filename: 'post.jpg', source: 'generated', spec: g.specKey });
-        done++;
-      }
+      done = await drawImageGroups(todo, (n, total) => { done = n; setProgress(`Drawing images ${n + 1} of ${total}…`); });
       push(`${done} image${done === 1 ? '' : 's'} drawn.`, 'ok');
     } catch (e: any) { push(`Images stopped after ${done}: ${e.message}`, 'err'); }
     finally { setProgress(null); reload(); }
@@ -470,6 +442,8 @@ function PostText({ p, canEdit, canApprove, meId, push, reload, copy }: {
           {(p.data?.missing ?? []).map((m) => <code key={m}>{m}</code>)}
         </div>
       )}
+      {p.status === 'held' && <div className="banner bad"><span>Held: {((p.data as any)?.live?.problems ?? []).join(' ')} Release it, or read the figures again, from Campaigns → Posts due.</span></div>}
+      {(p.data as any)?.live?.values?.asof && <div className="cmp-small cmp-muted">Figures as of {(p.data as any).live.values.asof}</div>}
       {!finished && results.errors.length > 0 && <div className="banner bad"><span>Fails a check: {results.errors.join(' ')}</span></div>}
       {!finished && results.warnings.length > 0 && <div className="banner warn"><span>Worth a look: {results.warnings.join(' ')}</span></div>}
       {p.status === 'approved' && c.approval && <div className="cmp-small cmp-muted">Approved by {c.approval.byName ?? 'someone'} · {stamp(c.approval.at)}{c.approval.note ? ` · ${c.approval.note}` : ''}</div>}

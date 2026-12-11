@@ -30,7 +30,7 @@ import { alertEmail, type AlertEmailInput } from './alert-email';
  */
 export type AlertSeverity = 'critical' | 'warning';
 /** Alerts that open a row. 'pipeline-approval' and 'pipeline-drhp' are notices only (see `notify`). */
-export type AlertKind = Exclude<OperatorAlertKind, 'pipeline-approval' | 'pipeline-drhp'>;
+export type AlertKind = Exclude<OperatorAlertKind, 'pipeline-approval' | 'pipeline-drhp' | 'campaign-live-ready' | 'campaign-held'>;
 export interface AlertInput { key: string; kind: AlertKind; severity: AlertSeverity; title: string; detail: string }
 
 /**

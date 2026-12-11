@@ -214,6 +214,8 @@ export default function AdminOverview() {
   const [readiness, setReadiness] = useState<api.SubscriptionReadiness | null>(null);
   /** Operator alerts — platform operators only (the API refuses anyone else). */
   const [alerts, setAlerts] = useState<api.AlertList | null>(null);
+  /** Campaign posts due / held — platform operators with campaign.view. */
+  const [camp, setCamp] = useState<api.CampaignSummary | null>(null);
   const live = useRef({ scope, days });
   live.current = { scope, days };
 
@@ -226,8 +228,9 @@ export default function AdminOverview() {
           await Promise.all([
             api.fetchAlerts().then(setAlerts).catch(() => setAlerts(null)),
             api.fetchSubscriptionReadiness().then(setReadiness).catch(() => setReadiness(null)),
+            operatorCan(me, 'campaign.view') ? api.fetchCampaignSummary().then(setCamp).catch(() => setCamp(null)) : Promise.resolve(),
           ]);
-        } else { setAlerts(null); setReadiness(null); }
+        } else { setAlerts(null); setReadiness(null); setCamp(null); }
       }).catch((e) => setErr(String(e?.message ?? e))),
       getRecentIposEnriched(30).then((x) => { setIpos(x); setIposErr(null); }).catch((e) => setIposErr(String(e?.message ?? e))),
     ]);
@@ -280,6 +283,7 @@ export default function AdminOverview() {
 
       {/* Alerts first: the only things here that lose data while nobody looks. */}
       {dash?.platformView && (alerts ? <AlertsCard data={alerts} /> : <><SubscriptionWatch data={readiness} /><FeedWatch data={readiness} /></>)}
+      {dash?.platformView && camp && <CampaignCard s={camp} />}
 
       {!dash ? <Loader /> : (
         <>
@@ -810,6 +814,28 @@ function AlertsCard({ data }: { data: api.AlertList | null }) {
       <div className="card-pad muted" style={{ fontSize: 12, paddingTop: 10 }}>
         Each alert is emailed when it opens and when it resolves. Who gets which alert, and which alerts email at all, is set in System Settings → Provider Keys → Operator alerts.
       </div>
+    </div>
+  );
+}
+
+/** Campaign posts to put out now, held ones and approvals waiting. Renders nothing when there is nothing to do. */
+function CampaignCard({ s }: { s: api.CampaignSummary }) {
+  if (!s.due && !s.held && !s.needsImage && !s.needsApproval) return null;
+  const parts: React.ReactNode[] = [];
+  if (s.held) parts.push(<span key="h" className="st bad">{s.held} held</span>);
+  if (s.due) parts.push(<span key="d" className="st warn">{s.due} due now</span>);
+  if (s.needsImage) parts.push(<span key="i" className="st mut">{s.needsImage} waiting for an image</span>);
+  if (s.needsApproval) parts.push(<span key="a" className="st brand">{s.needsApproval} need approval</span>);
+  return (
+    <div className="card" style={{ marginBottom: 16 }}>
+      <div className="card-head">
+        <h3>Campaign posts</h3>
+        <span className="cmp-head-right">
+          <a className="btn btn-secondary btn-sm" href="/admin/campaigns?tab=due">Posts due</a>
+          {s.needsApproval > 0 && <a className="btn btn-ghost btn-sm" href="/admin/campaigns?tab=approvals">Approvals</a>}
+        </span>
+      </div>
+      <div className="card-pad cmp-row" style={{ flexWrap: 'wrap', gap: 8 }}>{parts}</div>
     </div>
   );
 }

@@ -11,6 +11,7 @@ import { RequirePermissions } from '../../common/require-permissions.decorator';
 import { SuperadminGuard } from '../../common/superadmin.guard';
 import { CampaignService } from './campaign.service';
 import { CampaignBuildService } from './campaign-build.service';
+import { CampaignLiveService } from './campaign-live.service';
 
 export class CampaignPlanUpdateDto {
   @IsString() @MaxLength(40) key!: string;
@@ -58,6 +59,10 @@ export class CampaignPostRefDto {
   @IsString() @MaxLength(60) postId!: string;
 }
 
+export class CampaignPostIdsDto {
+  @IsArray() @ArrayMaxSize(100) @IsString({ each: true }) postIds!: string[];
+}
+
 export class CampaignPostDecideDto {
   @IsArray() @ArrayMaxSize(50) @IsString({ each: true }) postIds!: string[];
   @IsOptional() @IsString() @MaxLength(2000) note?: string;
@@ -75,7 +80,7 @@ export class CampaignPostDecideDto {
 @Controller('admin/campaigns')
 @UseGuards(JwtAuthGuard, PermissionsGuard, SuperadminGuard)
 export class CampaignController {
-  constructor(private readonly svc: CampaignService, private readonly build: CampaignBuildService) {}
+  constructor(private readonly svc: CampaignService, private readonly build: CampaignBuildService, private readonly live: CampaignLiveService) {}
 
   @Get()
   @RequirePermissions('campaign.view')
@@ -138,6 +143,30 @@ export class CampaignController {
   @Post('posts/reject')
   @RequirePermissions('campaign.approve')
   rejectPosts(@Req() req: any, @Body() dto: CampaignPostDecideDto) { return this.build.decidePosts(req.user?.sub, { ...dto, decision: 'rejected' }); }
+
+  @Get('due')
+  @RequirePermissions('campaign.view')
+  due() { return this.live.dueList(); }
+
+  @Get('summary')
+  @RequirePermissions('campaign.view')
+  summary() { return this.live.summary(); }
+
+  @Post('posts/mark-posted')
+  @RequirePermissions('campaign.prepare')
+  markPosted(@Req() req: any, @Body() dto: CampaignPostIdsDto) { return this.live.markPosted(req.user?.sub, dto.postIds); }
+
+  @Post('posts/unmark-posted')
+  @RequirePermissions('campaign.prepare')
+  unmarkPosted(@Req() req: any, @Body() dto: CampaignPostIdsDto) { return this.live.unmarkPosted(req.user?.sub, dto.postIds); }
+
+  @Post('posts/release')
+  @RequirePermissions('campaign.approve')
+  release(@Req() req: any, @Body() dto: CampaignPostDecideDto) { return this.live.release(req.user?.sub, dto.postIds, dto.note); }
+
+  @Post('posts/refresh-figures')
+  @RequirePermissions('campaign.prepare')
+  refreshFigures(@Req() req: any, @Body() dto: CampaignPostIdsDto) { return this.live.refreshFigures(req.user?.sub, dto.postIds); }
 
   @Get('approvals')
   @RequirePermissions('campaign.view')

@@ -4,7 +4,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { Icon } from '@/components/Icon';
 import { ConfirmDialog } from '@/components/ui/Confirm';
 import { Loader } from '@/components/ui/Loader';
-import { fetchAlerts, fetchRecentIpos } from '@/lib/tenants-admin';
+import { fetchAlerts, fetchCampaignSummary, fetchRecentIpos } from '@/lib/tenants-admin';
 import { ipoPhase, daysUntil } from '@/lib/format';
 import { fetchMe, clearOperator, operatorCan, type OperatorMe } from '@/lib/operator';
 import { OperatorContext } from '@/lib/operator-context';
@@ -175,12 +175,17 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     const load = () => Promise.all([
       me.isSuperAdmin ? fetchAlerts().then((a) => a.open).catch(() => []) : Promise.resolve([]),
       fetchRecentIpos(30).catch(() => []),
-    ]).then(([alerts, ipos]) => {
+      // campaign posts due / held (IPO Campaign Module step 6): the API needs scope "all"
+      me.isSuperAdmin && operatorCan(me, 'campaign.view') ? fetchCampaignSummary().catch(() => null) : Promise.resolve(null),
+    ]).then(([alerts, ipos, camp]) => {
       if (!alive) return;
       const out: Notif[] = alerts.map((a) => ({
         id: 'alert-' + a.id, tone: a.severity === 'critical' ? 'bad' : 'warn', icon: 'bolt',
         text: a.title, sub: 'Alert · see the dashboard', href: '/admin/overview',
       }));
+      if (camp?.held) out.push({ id: 'camp-held', tone: 'bad', icon: 'bolt', text: `${camp.held} campaign post${camp.held === 1 ? '' : 's'} held`, sub: 'Live figures need a look · Posts due', href: '/admin/campaigns?tab=due' });
+      if (camp?.due) out.push({ id: 'camp-due', tone: 'warn', icon: 'clock', text: `${camp.due} campaign post${camp.due === 1 ? '' : 's'} due now`, sub: 'Copy and post · Posts due', href: '/admin/campaigns?tab=due' });
+      if (camp?.needsApproval) out.push({ id: 'camp-appr', tone: 'brand', icon: 'check', text: `${camp.needsApproval} campaign post${camp.needsApproval === 1 ? '' : 's'} need approval`, sub: 'Campaigns · Approvals', href: '/admin/campaigns?tab=approvals' });
       for (const i of ipos) {
         const ph = ipoPhase(i);
         const dc = daysUntil(i.closeDate), don = daysUntil(i.openDate);

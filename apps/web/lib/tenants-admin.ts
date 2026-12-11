@@ -1993,7 +1993,7 @@ export const tryPartnerEndpoint = (req: { tenantId?: string; endpoint: string; q
 /* ── Operator alerts (2026-11-23) ─────────────────────────────────────────── */
 export interface OperatorAlert {
   id: string; key: string;
-  kind: Exclude<OperatorAlertKind, 'pipeline-approval' | 'pipeline-drhp'>;
+  kind: Exclude<OperatorAlertKind, 'pipeline-approval' | 'pipeline-drhp' | 'campaign-live-ready' | 'campaign-held'>;
   severity: 'critical' | 'warning';
   title: string; detail: string;
   openedAt: string; lastSeenAt: string; resolvedAt: string | null;
@@ -2240,3 +2240,13 @@ export const undoCampaignPostEdit = (postId: string) => postJ<{ ok: boolean }>('
 export const approveCampaignPosts = (postIds: string[], note?: string) => postJ<{ done: number }>('/admin/campaigns/posts/approve', { postIds, note });
 export const rejectCampaignPosts = (postIds: string[], note: string) => postJ<{ done: number }>('/admin/campaigns/posts/reject', { postIds, note });
 export const fetchCampaignApprovals = () => authed<CampaignApprovalRow[]>(`${API}/admin/campaigns/approvals`, { method: 'GET' });
+
+/* Campaign live posts and Posts due (step 6) */
+export interface CampaignDueRow extends CampaignPostRow { campaignId: string; symbol: string | null; ipoName: string | null; logoUrl: string | null }
+export interface CampaignSummary { due: number; held: number; needsImage: number; needsApproval: number }
+export const fetchCampaignDue = () => authed<CampaignDueRow[]>(`${API}/admin/campaigns/due`, { method: 'GET' });
+export const fetchCampaignSummary = () => authed<CampaignSummary>(`${API}/admin/campaigns/summary`, { method: 'GET' });
+export const markCampaignPosted = (postIds: string[]) => postJ<{ done: number }>('/admin/campaigns/posts/mark-posted', { postIds });
+export const unmarkCampaignPosted = (postIds: string[]) => postJ<{ done: number }>('/admin/campaigns/posts/unmark-posted', { postIds });
+export const releaseCampaignPosts = (postIds: string[], note?: string) => postJ<{ done: number }>('/admin/campaigns/posts/release', { postIds, note });
+export const refreshCampaignFigures = (postIds: string[]) => postJ<{ done: number }>('/admin/campaigns/posts/refresh-figures', { postIds });

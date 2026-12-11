@@ -8474,3 +8474,16 @@ textarea.cmp-edit { width: 100%; font: 13.5px/1.55 var(--font-sans); resize: ver
 .cmp-decide textarea { width: 100%; resize: vertical; }
 .cmp-appr-img { width: 120px; border-radius: 6px; border: 1px solid var(--border); display: block; }
 .cmp-appr-text { margin: 0; white-space: pre-wrap; word-break: break-word; font: 12.5px/1.5 var(--font-sans); max-height: 9.5em; overflow: auto; }
+/* Campaign Posts due (step 6) */
+.cmp-due { display: grid; gap: 0; }
+.cmp-due-block { padding: 12px 16px; border-top: 1px solid var(--border); display: grid; gap: 8px; }
+.cmp-due-block .banner { margin: 0; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+.cmp-due-time { font-weight: 700; font-variant-numeric: tabular-nums; }
+.cmp-due-time.late { color: var(--neg-ink); }
+.cmp-due-rows { display: grid; gap: 6px; }
+.cmp-due-row { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 6px 0; border-top: 1px dashed var(--border); }
+.cmp-due-img img { width: 64px; height: 64px; object-fit: cover; border-radius: 6px; border: 1px solid var(--border); display: block; }
+.cmp-due-main { min-width: 0; }
+.cmp-due-snip { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cmp-due-act { flex-wrap: wrap; justify-content: flex-end; }
+@media (max-width: 700px) { .cmp-due-row { grid-template-columns: 48px minmax(0, 1fr); } .cmp-due-img img { width: 48px; height: 48px; } .cmp-due-act { grid-column: 1 / -1; justify-content: flex-start; } }

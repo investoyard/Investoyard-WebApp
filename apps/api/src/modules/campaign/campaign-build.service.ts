@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { createHash } from 'crypto';
 import {
-  CAMPAIGN_LIVE_KEYS, campaignDate, campaignPostChecks, campaignPostStatus, campaignTextHash, campaignSettingsProblems, campaignSlots, campaignTargets, campaignValues, fillCampaignText,
+  CAMPAIGN_LIVE_KEYS, campaignDate, campaignFormat, campaignPostChecks, campaignPostStatus, campaignTextHash, campaignSettingsProblems, campaignSlots, campaignTargets, campaignValues, fillCampaignText,
   htmlListItems, htmlText, mergeCampaignSettings, suggestHighlights,
   type CampaignContent, type CampaignIpoFacts, type CampaignSettings,
 } from '@investoyard/shared-types';
@@ -152,14 +152,18 @@ export class CampaignBuildService implements OnModuleInit, OnModuleDestroy {
 
   /* ── build ─────────────────────────────────────────────────────────── */
 
-  /** The posts a campaign should have now. */
-  desired(inp: NonNullable<Awaited<ReturnType<CampaignBuildService['inputs']>>>) {
-    const { settings, facts, content, tpl, shared, ghost } = inp;
+  /**
+   * The posts a campaign should have now. `existing` (the stored rows by key)
+   * supplies the figures frozen on live posts, and the milestone posts the live
+   * job created, which are not on the calendar.
+   */
+  desired(inp: NonNullable<Awaited<ReturnType<CampaignBuildService['inputs']>>>, existing?: Map<string, any>) {
+    const { settings, facts, content, tpl, ghost } = inp;
     const cal = campaignSlots(facts, content, settings);
     const posts: any[] = [];
+    const rowOf = (slotKey: string, mode: string, platform: string, lang: string) => existing?.get(`${slotKey}|${mode}|${platform}|${lang}`);
     for (const slot of cal.slots) {
       const t = tpl.approved.get(slot.stageKey) ?? tpl.newest.get(slot.stageKey);
-      const values = campaignValues(facts, content, SITE_ORIGIN, slot);
       const dueAt = new Date(`${slot.date}T${slot.time}:00+05:30`);
       const timing = (t?.timing ?? {}) as any;
       const modes: ('brand' | 'ghost')[] = ['brand'];
@@ -171,27 +175,48 @@ export class CampaignBuildService implements OnModuleInit, OnModuleDestroy {
           continue;
         }
         for (const tg of targets) {
-          const filled = fillCampaignText(t.content[mode][tg.format], values, shared);
-          // The image text: Gujarati lines when the template has them, otherwise English.
-          const cr = (tg.lang === 'gu' && t.content[mode].creative_gu) ? t.content[mode].creative_gu : t.content[mode].creative;
-          const fillLine = (x: unknown) => fillCampaignText(String(x ?? ''), values, shared);
-          const creative = cr ? (() => {
-            const parts = [cr.headline, cr.subline, ...(Array.isArray(cr.points) ? cr.points : [])].map(fillLine);
-            return {
-              headline: parts[0].text, subline: parts[1].text, points: parts.slice(2).map((p) => p.text).filter(Boolean),
-              dateText: campaignDate(slot.date), footer: String((shared as any)[mode === 'ghost' ? 'footer_ghost' : 'footer_brand'] ?? ''),
-              missing: [...new Set(parts.flatMap((p) => p.missing))],
-            };
-          })() : null;
-          const dataMissing = filled.missing.filter((k) => !CAMPAIGN_LIVE_KEYS.has(k));
-          const liveMissing = filled.missing.filter((k) => CAMPAIGN_LIVE_KEYS.has(k));
           // Ghost posts go 15 minutes after their Brand post
           const due = mode === 'ghost' ? new Date(dueAt.getTime() + 15 * 60_000) : dueAt;
-          posts.push({ slot, mode, platform: tg.platform, lang: tg.lang, dueAt: due, templateId: t.id, text: filled.text, missing: filled.missing, dataMissing, liveMissing, kind: slot.kind, templateApproved: t.status === 'approved', creative });
+          posts.push(this.buildOne(inp, slot, mode, tg, t, due, rowOf(slot.slotKey, mode, tg.platform, tg.lang)?.data?.live));
         }
       }
     }
+    // milestone posts the live job created
+    for (const e of existing?.values() ?? []) {
+      if (e.kind !== 'milestone' || !e.data?.slot) continue;
+      const slot = e.data.slot;
+      const t = tpl.approved.get(slot.stageKey) ?? tpl.newest.get(slot.stageKey);
+      const format = campaignFormat(e.platform, e.lang);
+      if (!t || !format || typeof t.content?.[e.mode]?.[format] !== 'string') continue;
+      posts.push(this.buildOne(inp, slot, e.mode, { platform: e.platform, lang: e.lang, format }, t, new Date(e.dueAt), e.data.live));
+    }
     return { posts, skipped: cal.skipped, bidDays: cal.bidDays };
+  }
+
+  /** One post of one slot for one platform and language, with any frozen live figures merged in. */
+  private buildOne(inp: any, slot: any, mode: 'brand' | 'ghost', tg: { platform: string; lang: string; format: string }, t: any, dueAt: Date, live?: any) {
+    const { facts, content, shared } = inp;
+    const values = { ...campaignValues(facts, content, SITE_ORIGIN, slot), ...(live?.values ?? {}) };
+    const filled = fillCampaignText(t.content[mode][tg.format], values, shared);
+    // The image text: Gujarati lines when the template has them, otherwise English.
+    const cr = (tg.lang === 'gu' && t.content[mode].creative_gu) ? t.content[mode].creative_gu : t.content[mode].creative;
+    const fillLine = (x: unknown) => fillCampaignText(String(x ?? ''), values, shared);
+    const creative = cr ? (() => {
+      const parts = [cr.headline, cr.subline, ...(Array.isArray(cr.points) ? cr.points : [])].map(fillLine);
+      return {
+        headline: parts[0].text, subline: parts[1].text, points: parts.slice(2).map((p) => p.text).filter(Boolean),
+        dateText: live?.values?.asof ? `As of ${live.values.asof}` : campaignDate(slot.date),
+        footer: String((shared as any)[mode === 'ghost' ? 'footer_ghost' : 'footer_brand'] ?? ''),
+        missing: [...new Set(parts.flatMap((p) => p.missing))],
+      };
+    })() : null;
+    const dataMissing = filled.missing.filter((k) => !CAMPAIGN_LIVE_KEYS.has(k));
+    const liveMissing = filled.missing.filter((k) => CAMPAIGN_LIVE_KEYS.has(k));
+    const held = !!live && Array.isArray(live.problems) && live.problems.length > 0 && !live.released;
+    return {
+      slot, mode, platform: tg.platform, lang: tg.lang, dueAt, templateId: t.id, text: filled.text, missing: filled.missing, dataMissing, liveMissing,
+      kind: slot.kind, templateApproved: t.status === 'approved', creative, live: live ?? null, held,
+    };
   }
 
   /**
@@ -207,7 +232,7 @@ export class CampaignBuildService implements OnModuleInit, OnModuleDestroy {
     const c = (e?.checks ?? {}) as any;
     const status = campaignPostStatus({
       hasTemplate: !!p.templateId, templateApproved: !!p.templateApproved, dataMissing: p.dataMissing ?? [], liveMissing: p.liveMissing ?? [],
-      checks: results, edited: !!e?.edited, imageUploaded: e?.imageSource === 'uploaded', imageUrl: e?.imageUrl ?? null,
+      held: !!p.held, checks: results, edited: !!e?.edited, imageUploaded: e?.imageSource === 'uploaded', imageUrl: e?.imageUrl ?? null,
       imageRequired: p.platform === 'instagram', text, approval: c.approval ?? null, rejection: c.rejection ?? null,
     });
     return { text, status, results };
@@ -222,7 +247,7 @@ export class CampaignBuildService implements OnModuleInit, OnModuleDestroy {
   async rebuild(campaignId: string, actorId: string | null, actorName: string | null, opts: { only?: string[]; quiet?: boolean } = {}) {
     const inp = await this.inputs(campaignId);
     if (!inp) throw new NotFoundException('No such campaign.');
-    const want = inp.campaign.enabled ? this.desired(inp).posts : [];
+    let want: any[] = [];
     const key = (p: { slot?: any; slotKey?: string; mode: string; platform: string; lang: string }) => `${p.slot?.slotKey ?? p.slotKey}|${p.mode}|${p.platform}|${p.lang}`;
     const now = Date.now();
     const counts = { created: 0, updated: 0, cancelled: 0, unchanged: 0 };
@@ -230,6 +255,7 @@ export class CampaignBuildService implements OnModuleInit, OnModuleDestroy {
       await tx.$executeRawUnsafe(`SELECT pg_advisory_xact_lock(hashtext($1))`, `campaign:${campaignId}`);
       const existing: any[] = await tx.campaignPost.findMany({ where: { campaignId } });
       const byKey = new Map(existing.map((e) => [key(e), e]));
+      want = inp.campaign.enabled ? this.desired(inp, byKey).posts : [];
       const seen = new Set<string>();
       for (const p of want) {
         const k = key(p);
@@ -240,7 +266,10 @@ export class CampaignBuildService implements OnModuleInit, OnModuleDestroy {
         const data = {
           stageKey: p.slot.stageKey, dayNo: p.slot.dayNo ?? null, dueAt: p.dueAt, kind: p.kind,
           templateId: p.templateId,
-          data: { label: p.slot.label, postType: p.slot.postType, missing: p.missing, creative: p.creative ?? null } as any,
+          data: {
+            label: p.slot.label, postType: p.slot.postType, missing: p.missing, creative: p.creative ?? null,
+            ...(p.live ? { live: p.live } : {}), ...(p.kind === 'milestone' ? { slot: p.slot } : {}),
+          } as any,
         };
         if (!e) {
           const f = this.finalize(inp, p, null);

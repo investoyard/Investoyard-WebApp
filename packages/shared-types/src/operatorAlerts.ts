@@ -27,7 +27,9 @@ export type OperatorAlertKind =
   | 'no-reservation'
   | 'pipeline-fetch'
   | 'pipeline-approval'
-  | 'pipeline-drhp';
+  | 'pipeline-drhp'
+  | 'campaign-live-ready'
+  | 'campaign-held';
 
 export type OperatorAlertLevel = 'critical' | 'warning' | 'notice';
 
@@ -83,6 +85,18 @@ export const OPERATOR_ALERT_TYPES: readonly OperatorAlertType[] = [
     label: 'New DRHPs / RHPs filed',
     what: 'A company filed a draft offer document (DRHP) or a red herring prospectus (RHP) with SEBI or NSE. The email carries the issue size, BRLMs, registrar and other details read from its cover pages, and for an RHP the dates, price band and lot size when stated. A notice, not a fault.',
     level: 'notice',
+  },
+  {
+    kind: 'campaign-live-ready',
+    label: 'Campaign live post ready',
+    what: "A campaign's live subscription or milestone post has its figures and is ready to post from Admin → Campaigns → Posts due. A notice, not a fault.",
+    level: 'notice',
+  },
+  {
+    kind: 'campaign-held',
+    label: 'Campaign post held',
+    what: "A campaign's live post was held because its figures could not be trusted (none yet, too old, an exchange feed stopped, or lower than what was already posted). Someone with approval rights can release it.",
+    level: 'warning',
   },
 ];
 
