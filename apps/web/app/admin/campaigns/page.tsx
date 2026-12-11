@@ -1,7 +1,7 @@
 'use client';
 /**
- * Admin → Campaigns (IPO Campaign Module, 2026-12-11). Step 1: Plans and
- * Templates. Investoyard's own team only — the API requires scope "all" and a
+ * Admin → Campaigns (IPO Campaign Module, 2026-12-11). Steps 1-2: Plans, and
+ * Templates with versions and maker-checker approval. Investoyard's own team only — the API requires scope "all" and a
  * campaign permission on every route.
  *
  *   Plans      Silver / Gold / Platinum: what each creates. Editable by
@@ -11,7 +11,8 @@
  */
 import { useCallback, useEffect, useState } from 'react';
 import {
-  CAMPAIGN_FORMATS, CAMPAIGN_LANG_LABEL, CAMPAIGN_PLATFORMS, CAMPAIGN_POST_TYPES, templatePlaceholders, xLength,
+  CAMPAIGN_FORMATS, CAMPAIGN_LANG_LABEL, CAMPAIGN_PLACEHOLDERS, CAMPAIGN_PLATFORMS, CAMPAIGN_POST_TYPES, CAMPAIGN_SHARED_LISTS,
+  CAMPAIGN_TEMPLATE_CHECKLIST, campaignTemplateChecks, fillCampaignSample, templatePlaceholders, xLength,
   type CampaignSettings,
 } from '@investoyard/shared-types';
 import { useOperator } from '@/lib/operator-context';
@@ -38,14 +39,14 @@ export default function CampaignsAdmin() {
   const canEdit = operatorCan(me, 'campaign.templates');
   return (
     <div>
-      <PageHead title="Campaigns" sub="Social media posts for each IPO, built from its data. Step 1: plans and templates." />
+      <PageHead title="Campaigns" sub="Social media posts for each IPO, built from its data: plans, and the templates compliance approves." />
       <div className="seg" role="tablist" style={{ marginBottom: 16 }}>
         {([['plans', 'Plans'], ['templates', 'Templates']] as [Tab, string][]).map(([k, l]) => (
           <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>{l}</button>
         ))}
       </div>
       {tab === 'plans' && <PlansView canEdit={canEdit} push={toast.push} />}
-      {tab === 'templates' && <TemplatesView canEdit={canEdit} push={toast.push} />}
+      {tab === 'templates' && <TemplatesView canEdit={canEdit} meId={me?.id ?? ''} push={toast.push} />}
       <Toasts toasts={toast.toasts} />
     </div>
   );
@@ -140,9 +141,12 @@ function PlanEditModal({ plan, onClose, onSaved }: { plan: CampaignPlanRow; onCl
 
 /* ── Templates ─────────────────────────────────────────────────────────── */
 
-const STATUS_CHIP: Record<string, [string, string]> = { draft: ['warn', 'Draft'], approved: ['ok', 'Approved'], retired: ['mut', 'Retired'] };
+const STATUS_CHIP: Record<string, [string, string]> = {
+  draft: ['warn', 'Draft'], approved: ['ok', 'Approved'], retired: ['mut', 'Retired'], rejected: ['bad', 'Rejected'],
+};
+const chip = (status: string) => { const [cls, label] = STATUS_CHIP[status] ?? ['mut', status]; return <span className={`st ${cls}`}>{label}</span>; };
 
-function TemplatesView({ canEdit, push }: { canEdit: boolean; push: Push }) {
+function TemplatesView({ canEdit, meId, push }: { canEdit: boolean; meId: string; push: Push }) {
   const [data, setData] = useState<{ rows: CampaignTemplateRow[]; starterCount: number } | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -169,33 +173,39 @@ function TemplatesView({ canEdit, push }: { canEdit: boolean; push: Push }) {
     );
   }
 
-  const latest = new Map<string, CampaignTemplateRow>();
-  for (const r of data.rows) if (!latest.has(r.stageKey)) latest.set(r.stageKey, r);
-  const rows = [...latest.values()].sort((a, b) => (a.stageKey === '_shared' ? 1 : b.stageKey === '_shared' ? -1 : a.name.localeCompare(b.name)));
-  const drafts = rows.filter((r) => r.status === 'draft').length;
-  const gujarati = rows.filter((r) => r.needsNativeCheck).length;
+  // one line per post kind: its newest version, and the approved one in use if that is older
+  const byStage = new Map<string, { latest: CampaignTemplateRow; inUse: CampaignTemplateRow | null }>();
+  for (const r of data.rows) {
+    const cur = byStage.get(r.stageKey);
+    if (!cur) byStage.set(r.stageKey, { latest: r, inUse: r.status === 'approved' ? r : null });
+    else if (!cur.inUse && r.status === 'approved') cur.inUse = r;
+  }
+  const lines = [...byStage.values()].sort((a, b) => (a.latest.stageKey === '_shared' ? 1 : b.latest.stageKey === '_shared' ? -1 : a.latest.name.localeCompare(b.latest.name)));
+  const waiting = lines.filter((l) => l.latest.status === 'draft').length;
+  const approved = lines.filter((l) => l.inUse).length;
+  const gujarati = lines.filter((l) => l.latest.needsNativeCheck).length;
 
   return (
     <>
-      <div className="banner info">{drafts} of {rows.length} templates are drafts waiting for compliance; {gujarati} need a native Gujarati check. Approval comes in the next step.</div>
+      <div className="banner info">
+        <span>{approved} of {lines.length} templates approved · {waiting} waiting for approval · {gujarati} need a native Gujarati check. A post can only be made from an approved template.</span>
+      </div>
       <div className="card">
-        <div className="card-head"><h3>Templates</h3><span className="count-badge">{rows.length}</span></div>
+        <div className="card-head"><h3>Templates</h3><span className="count-badge">{lines.length}</span></div>
         <div style={{ overflowX: 'auto' }}>
           <table className="table">
-            <thead><tr><th>Post</th><th>When</th><th>Version</th><th>Status</th><th>Gujarati</th><th>Source</th><th /></tr></thead>
+            <thead><tr><th>Post</th><th>When</th><th>In use</th><th>Newest version</th><th>Gujarati</th><th /></tr></thead>
             <tbody>
-              {rows.map((r) => {
-                const [cls, label] = STATUS_CHIP[r.status] ?? ['mut', r.status];
+              {lines.map(({ latest: r, inUse }) => {
                 const t = r.timing as any;
                 return (
-                  <tr key={r.id}>
+                  <tr key={r.stageKey}>
                     <td><b>{r.name}</b></td>
                     <td className="cmp-muted">{t ? `${t.when}${t.time && t.time !== 'live' ? `, ${t.time}` : ''}${t.live ? ' · live' : ''}` : '—'}</td>
-                    <td>v{r.version}</td>
-                    <td><span className={`st ${cls}`}>{label}</span></td>
+                    <td>{inUse ? <span className="st ok">v{inUse.version}</span> : <span className="cmp-muted">None yet</span>}</td>
+                    <td>{inUse && inUse.id === r.id ? <span className="cmp-muted">Same</span> : <>v{r.version} {chip(r.status)}</>}</td>
                     <td>{r.needsNativeCheck ? <span className="st warn">Check needed</span> : <span className="cmp-muted">—</span>}</td>
-                    <td className="cmp-muted">{r.source === 'import' ? 'Original, updated' : r.source === 'drafted' ? 'New draft' : 'Edited'}</td>
-                    <td><button className="btn btn-ghost btn-sm" onClick={() => setOpen(r.id)}>View</button></td>
+                    <td><button className="btn btn-ghost btn-sm" onClick={() => setOpen(r.id)}>Open</button></td>
                   </tr>
                 );
               })}
@@ -203,63 +213,257 @@ function TemplatesView({ canEdit, push }: { canEdit: boolean; push: Push }) {
           </table>
         </div>
       </div>
-      {open && <TemplateModal id={open} onClose={() => setOpen(null)} push={push} />}
+      {open && <TemplateModal id={open} canEdit={canEdit} meId={meId} push={push} onClose={() => setOpen(null)} onChanged={(id) => { load(); setOpen(id); }} />}
     </>
   );
 }
 
-function TextBlock({ label, sub, text, x }: { label: string; sub?: string; text: string; x?: boolean }) {
+function TextBlock({ label, sub, text, x, shared, sample }: { label: string; sub?: string; text: string; x?: boolean; shared: Record<string, unknown>; sample: boolean }) {
   const holders = templatePlaceholders(text);
+  const filled = fillCampaignSample(text, shared);
   return (
     <div className="cmp-text">
       <div className="cmp-text-head"><b>{label}</b>{sub && <span className="cmp-muted"> · {sub}</span>}
-        {x && <span className="cmp-muted"> · {xLength(text)} characters before filling</span>}
+        {x && <span className="cmp-muted"> · {xLength(filled)} of 280 characters with sample figures</span>}
       </div>
-      <pre>{text}</pre>
-      {holders.length > 0 && <div className="cmp-holders">{holders.map((h) => <code key={h}>{h}</code>)}</div>}
+      <pre>{sample ? filled : text}</pre>
+      {!sample && holders.length > 0 && <div className="cmp-holders">{holders.map((h) => <code key={h} title={CAMPAIGN_PLACEHOLDERS[h]?.label ?? 'shared line'}>{h}</code>)}</div>}
     </div>
   );
 }
 
-function TemplateModal({ id, onClose, push }: { id: string; onClose: () => void; push: Push }) {
+function ChecksPanel({ checks }: { checks: { errors: string[]; warnings: string[] } }) {
+  if (!checks.errors.length && !checks.warnings.length) return <div className="banner ok"><span>All automatic checks pass.</span></div>;
+  return (
+    <>
+      {checks.errors.length > 0 && <div className="banner bad"><span>Fix before approval: {checks.errors.join(' ')}</span></div>}
+      {checks.warnings.length > 0 && <div className="banner warn"><span>Worth a look: {checks.warnings.join(' ')}</span></div>}
+    </>
+  );
+}
+
+function TemplateModal({ id, canEdit, meId, push, onClose, onChanged }: {
+  id: string; canEdit: boolean; meId: string; push: Push; onClose: () => void; onChanged: (id: string) => void;
+}) {
   const [t, setT] = useState<CampaignTemplateDetail | null>(null);
   const [mode, setMode] = useState<'brand' | 'ghost'>('brand');
-  useEffect(() => { api.fetchCampaignTemplate(id).then(setT).catch((e) => { push(e.message, 'err'); onClose(); }); }, [id, push, onClose]);
+  const [sample, setSample] = useState(false);
+  const [action, setAction] = useState<'edit' | 'approve' | 'reject' | null>(null);
+  useEffect(() => { setT(null); api.fetchCampaignTemplate(id).then(setT).catch((e) => { push(e.message, 'err'); onClose(); }); }, [id, push, onClose]);
   if (!t) return <Modal title="Template" onClose={onClose} width={900}><Loader /></Modal>;
   const shared = t.stageKey === '_shared';
   const c = t.content ?? {};
   const m = c[mode] ?? {};
+  const ownVersion = !!t.authorId && t.authorId === meId;
+  const canDecide = canEdit && t.status === 'draft' && t.isLatest && !ownVersion;
+
+  if (action === 'edit') return <TemplateEditModal t={t} onClose={() => setAction(null)} onSaved={(row) => { push(`Saved as version ${row.version}, a draft for approval.`, 'ok'); onChanged(row.id); }} />;
+  if (action === 'approve') return <ApproveModal t={t} onClose={() => setAction(null)} onDone={() => { push(`${t.name} v${t.version} approved.`, 'ok'); onChanged(t.id); }} />;
+  if (action === 'reject') return <RejectModal t={t} onClose={() => setAction(null)} onDone={() => { push(`${t.name} v${t.version} rejected.`, 'ok'); onChanged(t.id); }} />;
+
   return (
-    <Modal title={t.name} sub={`Version ${t.version} · ${STATUS_CHIP[t.status]?.[1] ?? t.status}${t.needsNativeCheck ? ' · Gujarati check needed' : ''}`} onClose={onClose} width={900}>
+    <Modal title={t.name} sub={`Version ${t.version}${t.needsNativeCheck ? ' · Gujarati check needed' : ''}${t.isLatest ? '' : ' · an older version'}`} onClose={onClose} width={920}>
+      <div className="cmp-row">{chip(t.status)}
+        <span className="cmp-muted">
+          {t.source === 'edited' ? `Written by ${t.createdByName ?? 'someone'}` : 'From the starter set'}, {when(t.createdAt)}
+          {t.approvedAt ? ` · approved by ${t.approvedByName ?? 'someone'}, ${when(t.approvedAt)}` : ''}
+        </span>
+      </div>
       {t.notes && <div className="banner warn"><span>{t.notes}</span></div>}
+      <ChecksPanel checks={t.checks} />
+
+      <div className="cmp-row">
+        {!shared && c.ghost && (
+          <div className="seg" role="tablist">
+            {(['brand', 'ghost'] as const).map((k) => (
+              <button key={k} role="tab" aria-selected={mode === k} className={mode === k ? 'on' : ''} onClick={() => setMode(k)}>{k === 'brand' ? 'Brand' : 'Ghost'}</button>
+            ))}
+          </div>
+        )}
+        <label className="cmp-row"><input type="checkbox" checked={sample} onChange={(e) => setSample(e.target.checked)} /> Show with sample figures</label>
+      </div>
+
       {shared ? (
         <div className="cmp-shared">
           {Object.entries(c).map(([k, v]) => (
             Array.isArray(v)
               ? <div key={k} className="cmp-text"><div className="cmp-text-head"><b>{k}</b></div><div className="cmp-holders">{v.map((w: string) => <code key={w}>{w}</code>)}</div></div>
-              : <TextBlock key={k} label={k} text={String(v)} />
+              : <TextBlock key={k} label={k} text={String(v)} shared={c} sample={sample} />
           ))}
         </div>
       ) : (
         <>
-          {c.ghost && (
+          {CAMPAIGN_FORMATS.filter((f) => m[f.key]).map((f) => (
+            <TextBlock key={f.key} label={f.label} sub={f.usedFor} text={m[f.key]} x={f.key === 'x_en'} shared={t.shared} sample={sample} />
+          ))}
+          {m.creative && (
+            <div className="cmp-text">
+              <div className="cmp-text-head"><b>Image text</b></div>
+              <pre>{[m.creative.headline, m.creative.subline, ...(m.creative.points ?? []).filter(Boolean).map((p: string) => `• ${p}`)].map((x) => (sample ? fillCampaignSample(x, t.shared) : x)).join('\n')}</pre>
+            </div>
+          )}
+        </>
+      )}
+
+      <h4 className="cmp-h4">Versions</h4>
+      <div className="cmp-history">
+        {t.history.map((h) => (
+          <button key={h.id} type="button" className={`cmp-hist${h.id === t.id ? ' on' : ''}`} onClick={() => h.id !== t.id && onChanged(h.id)}>
+            <b>v{h.version}</b> {chip(h.status)}
+            <span className="cmp-muted">{h.source === 'edited' ? h.createdByName ?? 'someone' : 'starter set'}, {when(h.createdAt)}</span>
+          </button>
+        ))}
+      </div>
+      {t.approvals.length > 0 && (
+        <>
+          <h4 className="cmp-h4">Decisions on this version</h4>
+          <ul className="cmp-decisions">
+            {t.approvals.map((a) => <li key={a.id}><b>{a.decision === 'approved' ? 'Approved' : 'Rejected'}</b> by {a.approverName ?? 'someone'}, {when(a.createdAt)}{a.note ? ` — ${a.note}` : ''}</li>)}
+          </ul>
+        </>
+      )}
+
+      {canEdit && t.isLatest && (
+        <div className="cmp-actions">
+          {ownVersion && t.status === 'draft' && <span className="cmp-muted cmp-why">You wrote this version, so someone else must approve it.</span>}
+          {t.status !== 'retired' && <button className="btn btn-secondary" onClick={() => setAction('edit')}>Edit (new version)</button>}
+          {canDecide && <button className="btn btn-secondary" onClick={() => setAction('reject')}>Reject</button>}
+          {canDecide && <button className="btn btn-primary" onClick={() => setAction('approve')}>Approve…</button>}
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+const SHARED_LISTS = new Set<string>(CAMPAIGN_SHARED_LISTS as readonly string[]);
+
+function TemplateEditModal({ t, onClose, onSaved }: { t: CampaignTemplateDetail; onClose: () => void; onSaved: (row: CampaignTemplateRow) => void }) {
+  const shared = t.stageKey === '_shared';
+  const [content, setContent] = useState<Record<string, any>>(() => JSON.parse(JSON.stringify(t.content ?? {})));
+  const [name, setName] = useState(t.name);
+  const [notes, setNotes] = useState(t.notes ?? '');
+  const [mode, setMode] = useState<'brand' | 'ghost'>('brand');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const sharedForFill = shared ? content : t.shared;
+  const checks = campaignTemplateChecks(t.stageKey, content, sharedForFill as Record<string, unknown>);
+  const setText = (k: string, v: string) => setContent((c) => ({ ...c, [mode]: { ...(c[mode] ?? {}), [k]: v } }));
+  const setCreative = (k: string, v: unknown) => setContent((c) => ({ ...c, [mode]: { ...(c[mode] ?? {}), creative: { ...(c[mode]?.creative ?? {}), [k]: v } } }));
+  const save = async () => {
+    setBusy(true); setErr(null);
+    try { onSaved(await api.saveCampaignTemplate({ baseId: t.id, name, content, notes })); }
+    catch (e: any) { setErr(e.message); }
+    finally { setBusy(false); }
+  };
+  const m = content[mode] ?? {};
+  return (
+    <Modal title={`Edit: ${t.name}`} sub={`Saves as version ${t.version + 1}, a draft that needs approval. The version in use stays until then.`} onClose={onClose} width={920}>
+      <div className="cmp-grid">
+        <div className="field"><label>Name</label><input className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={120} /></div>
+        <div className="field"><label>Note for the approver</label><input className="input" value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={2000} /></div>
+      </div>
+      {shared ? (
+        Object.entries(content).map(([k, v]) => (
+          <div key={k} className="field">
+            <label>{k}{SHARED_LISTS.has(k) ? ' (one per line)' : ''}</label>
+            <textarea className="input cmp-ta" rows={SHARED_LISTS.has(k) ? 5 : 2}
+              value={Array.isArray(v) ? v.join('\n') : String(v ?? '')}
+              onChange={(e) => setContent((c) => ({ ...c, [k]: SHARED_LISTS.has(k) ? e.target.value.split('\n').map((x) => x.trim()).filter(Boolean) : e.target.value }))} />
+          </div>
+        ))
+      ) : (
+        <>
+          {content.ghost && (
             <div className="seg" role="tablist" style={{ marginBottom: 12 }}>
               {(['brand', 'ghost'] as const).map((k) => (
                 <button key={k} role="tab" aria-selected={mode === k} className={mode === k ? 'on' : ''} onClick={() => setMode(k)}>{k === 'brand' ? 'Brand' : 'Ghost'}</button>
               ))}
             </div>
           )}
-          {CAMPAIGN_FORMATS.filter((f) => m[f.key]).map((f) => (
-            <TextBlock key={f.key} label={f.label} sub={f.usedFor} text={m[f.key]} x={f.key === 'x_en'} />
+          {CAMPAIGN_FORMATS.filter((f) => m[f.key] !== undefined).map((f) => (
+            <div key={f.key} className="field">
+              <label>{f.label} <span className="cmp-muted">· {f.usedFor}</span>
+                {f.key === 'x_en' && <span className="cmp-muted"> · {xLength(fillCampaignSample(m[f.key] ?? '', sharedForFill as Record<string, unknown>))} of 280 with sample figures</span>}
+              </label>
+              <textarea className="input cmp-ta" rows={Math.min(14, Math.max(3, String(m[f.key] ?? '').split('\n').length + 1))}
+                value={m[f.key] ?? ''} onChange={(e) => setText(f.key, e.target.value)} />
+            </div>
           ))}
           {m.creative && (
-            <div className="cmp-text">
-              <div className="cmp-text-head"><b>Image text</b></div>
-              <pre>{[m.creative.headline, m.creative.subline, ...(m.creative.points ?? []).filter(Boolean).map((p: string) => `• ${p}`)].join('\n')}</pre>
+            <div className="cmp-grid">
+              <div className="field"><label>Image headline</label><input className="input" value={m.creative.headline ?? ''} onChange={(e) => setCreative('headline', e.target.value)} /></div>
+              <div className="field"><label>Image sub-line</label><input className="input" value={m.creative.subline ?? ''} onChange={(e) => setCreative('subline', e.target.value)} /></div>
+              {[0, 1, 2].map((i) => (
+                <div key={i} className="field"><label>Image point {i + 1}</label>
+                  <input className="input" value={m.creative.points?.[i] ?? ''} onChange={(e) => { const p = [...(m.creative.points ?? ['', '', ''])]; p[i] = e.target.value; setCreative('points', p); }} />
+                </div>
+              ))}
             </div>
           )}
+          <p className="cmp-muted cmp-small">Placeholders in curly brackets are filled from each IPO. Known: {Object.keys(CAMPAIGN_PLACEHOLDERS).length} IPO fields plus the shared lines (risk_en, brand_disclaimer, brand_cta…).</p>
         </>
       )}
+      <ChecksPanel checks={checks} />
+      {err && <div className="banner bad"><span>Not saved: {err}</span></div>}
+      <div className="cmp-actions">
+        <button className="btn btn-secondary" onClick={onClose} disabled={busy}>Cancel</button>
+        <button className="btn btn-primary" onClick={save} disabled={busy}>{busy ? 'Saving…' : `Save as version ${t.version + 1}`}</button>
+      </div>
+    </Modal>
+  );
+}
+
+function ApproveModal({ t, onClose, onDone }: { t: CampaignTemplateDetail; onClose: () => void; onDone: () => void }) {
+  const [ticked, setTicked] = useState<Set<string>>(new Set());
+  const [native, setNative] = useState(false);
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [problems, setProblems] = useState<string[]>([]);
+  const all = CAMPAIGN_TEMPLATE_CHECKLIST.every((c) => ticked.has(c.key)) && (!t.needsNativeCheck || native) && t.checks.errors.length === 0;
+  const submit = async () => {
+    setBusy(true); setProblems([]);
+    try { await api.approveCampaignTemplate({ id: t.id, checklist: [...ticked], nativeChecked: native, note }); onDone(); }
+    catch (e: any) { setProblems(e.problems?.length ? e.problems : [e.message]); }
+    finally { setBusy(false); }
+  };
+  return (
+    <Modal title={`Approve: ${t.name} v${t.version}`} sub="Tick each point after reading every text, in both modes and both languages." onClose={onClose} width={720}>
+      <ChecksPanel checks={t.checks} />
+      <div className="cmp-checklist">
+        {CAMPAIGN_TEMPLATE_CHECKLIST.map((c) => (
+          <label key={c.key}><input type="checkbox" checked={ticked.has(c.key)}
+            onChange={(e) => setTicked((s) => { const n = new Set(s); if (e.target.checked) n.add(c.key); else n.delete(c.key); return n; })} /> {c.label}</label>
+        ))}
+        {t.needsNativeCheck && <label className="cmp-native"><input type="checkbox" checked={native} onChange={(e) => setNative(e.target.checked)} /> A native Gujarati speaker has checked the Gujarati text</label>}
+      </div>
+      <div className="field"><label>Note (optional)</label><input className="input" value={note} onChange={(e) => setNote(e.target.value)} maxLength={2000} /></div>
+      {problems.length > 0 && <div className="banner bad"><span>Not approved: {problems.join(' ')}</span></div>}
+      <div className="cmp-actions">
+        <button className="btn btn-secondary" onClick={onClose} disabled={busy}>Cancel</button>
+        <button className="btn btn-primary" onClick={submit} disabled={busy || !all}>{busy ? 'Approving…' : 'Approve'}</button>
+      </div>
+    </Modal>
+  );
+}
+
+function RejectModal({ t, onClose, onDone }: { t: CampaignTemplateDetail; onClose: () => void; onDone: () => void }) {
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const submit = async () => {
+    setBusy(true); setErr(null);
+    try { await api.rejectCampaignTemplate({ id: t.id, note }); onDone(); }
+    catch (e: any) { setErr(e.message); }
+    finally { setBusy(false); }
+  };
+  return (
+    <Modal title={`Reject: ${t.name} v${t.version}`} sub="The writer sees your note and saves a corrected version." onClose={onClose} width={620}>
+      <div className="field"><label>What needs to change</label><textarea className="input cmp-ta" rows={4} value={note} onChange={(e) => setNote(e.target.value)} maxLength={2000} /></div>
+      {err && <div className="banner bad"><span>{err}</span></div>}
+      <div className="cmp-actions">
+        <button className="btn btn-secondary" onClick={onClose} disabled={busy}>Cancel</button>
+        <button className="btn btn-danger" onClick={submit} disabled={busy || !note.trim()}>{busy ? 'Rejecting…' : 'Reject'}</button>
+      </div>
     </Modal>
   );
 }

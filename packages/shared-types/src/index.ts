@@ -361,3 +361,4 @@ export * from './pipeline';
 export * from './seriesAlloc';
 export * from './cardResv';
 export * from './campaign';
+export * from './campaignTemplate';

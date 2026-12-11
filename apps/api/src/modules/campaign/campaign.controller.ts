@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Post, Query, Req, UseGuards } from '@nestjs/common';
-import { IsObject, IsOptional, IsString, MaxLength } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsBoolean, IsObject, IsOptional, IsString, MaxLength } from 'class-validator';
 import { JwtAuthGuard } from '../../common/jwt-auth.guard';
 import { PermissionsGuard } from '../../common/permissions.guard';
 import { RequirePermissions } from '../../common/require-permissions.decorator';
@@ -12,6 +12,26 @@ export class CampaignPlanUpdateDto {
   @IsOptional() @IsString() @MaxLength(300) description?: string;
   /** checked in full by campaignSettingsProblems() in the service */
   @IsObject() settings!: Record<string, unknown>;
+}
+
+export class CampaignTemplateSaveDto {
+  @IsString() @MaxLength(60) baseId!: string;
+  @IsOptional() @IsString() @MaxLength(120) name?: string;
+  /** brand / ghost texts, or the shared lines; checked in the service */
+  @IsObject() content!: Record<string, unknown>;
+  @IsOptional() @IsString() @MaxLength(2000) notes?: string;
+}
+
+export class CampaignTemplateApproveDto {
+  @IsString() @MaxLength(60) id!: string;
+  @IsArray() @ArrayMaxSize(20) @IsString({ each: true }) checklist!: string[];
+  @IsOptional() @IsBoolean() nativeChecked?: boolean;
+  @IsOptional() @IsString() @MaxLength(2000) note?: string;
+}
+
+export class CampaignTemplateRejectDto {
+  @IsString() @MaxLength(60) id!: string;
+  @IsString() @MaxLength(2000) note!: string;
 }
 
 /**
@@ -45,4 +65,16 @@ export class CampaignController {
   @Post('templates/import')
   @RequirePermissions('campaign.templates')
   importStarter(@Req() req: any) { return this.svc.importStarter(req.user?.sub); }
+
+  @Post('templates/save')
+  @RequirePermissions('campaign.templates')
+  saveTemplate(@Req() req: any, @Body() dto: CampaignTemplateSaveDto) { return this.svc.saveTemplate(req.user?.sub, dto); }
+
+  @Post('templates/approve')
+  @RequirePermissions('campaign.templates')
+  approveTemplate(@Req() req: any, @Body() dto: CampaignTemplateApproveDto) { return this.svc.approveTemplate(req.user?.sub, dto); }
+
+  @Post('templates/reject')
+  @RequirePermissions('campaign.templates')
+  rejectTemplate(@Req() req: any, @Body() dto: CampaignTemplateRejectDto) { return this.svc.rejectTemplate(req.user?.sub, dto); }
 }

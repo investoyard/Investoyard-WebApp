@@ -2160,7 +2160,16 @@ export interface CampaignTemplateRow {
   needsNativeCheck: boolean; source: string; notes: string | null; timing: Record<string, unknown> | null;
   createdByName: string | null; createdAt: string; approvedByName: string | null; approvedAt: string | null;
 }
-export interface CampaignTemplateDetail extends CampaignTemplateRow { content: Record<string, any> }
+export interface CampaignTemplateDetail extends CampaignTemplateRow {
+  content: Record<string, any>;
+  /** who wrote this version (null for the starter set) — they cannot approve it */
+  authorId: string | null;
+  isLatest: boolean;
+  shared: Record<string, unknown>;
+  checks: { errors: string[]; warnings: string[] };
+  history: { id: string; version: number; status: string; source: string; needsNativeCheck: boolean; createdByName: string | null; createdAt: string; approvedByName: string | null; approvedAt: string | null }[];
+  approvals: { id: string; decision: string; approverName: string | null; note: string | null; createdAt: string }[];
+}
 
 export const fetchCampaignPlans = () => authed<CampaignPlanRow[]>(`${API}/admin/campaigns/plans`, { method: 'GET' });
 export const updateCampaignPlan = (b: { key: string; name?: string; description?: string; settings: unknown }) =>
@@ -2168,3 +2177,9 @@ export const updateCampaignPlan = (b: { key: string; name?: string; description?
 export const fetchCampaignTemplates = () => authed<{ rows: CampaignTemplateRow[]; starterCount: number }>(`${API}/admin/campaigns/templates`, { method: 'GET' });
 export const fetchCampaignTemplate = (id: string) => authed<CampaignTemplateDetail>(`${API}/admin/campaigns/templates/detail?id=${encodeURIComponent(id)}`, { method: 'GET' });
 export const importCampaignTemplates = () => postJ<{ imported: number }>('/admin/campaigns/templates/import', {});
+export const saveCampaignTemplate = (b: { baseId: string; name?: string; content: unknown; notes?: string }) =>
+  postJ<CampaignTemplateRow>('/admin/campaigns/templates/save', b);
+export const approveCampaignTemplate = (b: { id: string; checklist: string[]; nativeChecked?: boolean; note?: string }) =>
+  postJ<CampaignTemplateRow>('/admin/campaigns/templates/approve', b);
+export const rejectCampaignTemplate = (b: { id: string; note: string }) =>
+  postJ<CampaignTemplateRow>('/admin/campaigns/templates/reject', b);
