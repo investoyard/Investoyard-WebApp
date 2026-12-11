@@ -360,3 +360,4 @@ export * from './partnerIpoDetails';
 export * from './pipeline';
 export * from './seriesAlloc';
 export * from './cardResv';
+export * from './campaign';

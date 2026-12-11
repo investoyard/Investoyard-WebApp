@@ -29,6 +29,7 @@ import { SubscriptionModule } from './modules/subscription/subscription.module';
 import { MetricsModule } from './modules/metrics/metrics.module';
 import { IpoPipelineModule } from './modules/ipo-pipeline/ipo-pipeline.module';
 import { SeriesModule } from './modules/series/series.module';
+import { CampaignModule } from './modules/campaign/campaign.module';
 import { MastersModule } from './modules/masters/masters.module';
 import { BiddingModule } from './modules/bidding/bidding.module';
 import { PartnerModule } from './modules/partner/partner.module';
@@ -72,6 +73,7 @@ import { DashboardModule } from './modules/dashboard/dashboard.module';
     MetricsModule,
     IpoPipelineModule,
     SeriesModule,
+    CampaignModule,
     DashboardModule,
     MastersModule,
     BiddingModule,

@@ -1917,3 +1917,161 @@ model SeriesAllocation {
   @@index([tenantId])
   @@index([batchId])
 }
+
+// ───────────── IPO Campaign Module (2026-12-11) ─────────────
+// Social media posts for each IPO, built from the IPO's data. None of these tables
+// relates to Ipo by a foreign key and nothing is added to the IPO tables: the module
+// only READS the IPO record. Platform data, our own team only (no tenant).
+
+/// A plan (Silver, Gold, Platinum): a named set of campaign settings. Editable.
+model CampaignPlan {
+  id            String   @id @default(uuid())
+  /// stable identity: silver | gold | platinum
+  key           String   @unique
+  name          String
+  description   String?
+  rank          Int      @default(0)
+  /// CampaignSettings (shared-types campaign.ts)
+  settings      Json
+  active        Boolean  @default(true)
+  updatedById   String?
+  updatedByName String?
+  createdAt     DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime @updatedAt @db.Timestamptz(3)
+}
+
+/// One row per template VERSION. Editing makes a new version; a post records the
+/// version it came from. stageKey `_shared` holds the lines every post uses.
+model CampaignTemplate {
+  id               String    @id @default(uuid())
+  stageKey         String
+  version          Int
+  name             String
+  /// draft | approved | retired
+  status           String    @default("draft")
+  /// { when, time, live?, catchUp? } for the calendar
+  timing           Json?
+  /// { brand: { en_long, en_short, gu_short, x_en, creative }, ghost: {...} }, or the shared lines
+  content          Json
+  /// Gujarati text drafted without a native speaker's check yet
+  needsNativeCheck Boolean   @default(false)
+  /// import | drafted | edited
+  source           String
+  notes            String?
+  createdById      String?
+  createdByName    String?
+  approvedById     String?
+  approvedByName   String?
+  approvedAt       DateTime? @db.Timestamptz(3)
+  createdAt        DateTime  @default(now()) @db.Timestamptz(3)
+
+  @@unique([stageKey, version])
+  @@index([stageKey, status])
+}
+
+/// One per IPO.
+model Campaign {
+  id            String         @id @default(uuid())
+  ipoId         String         @unique
+  enabled       Boolean        @default(false)
+  planKey       String
+  /// settings that differ from the plan (null = the plan as it is)
+  overrides     Json?
+  /// highlights (en/gu), hashtags, RHP date, price-band date, brand link
+  content       Json?
+  /// the last subscription reading, for milestones
+  lastReading   Json?
+  /// the IPO facts the calendar was last built from, so a change is noticed
+  builtFrom     Json?
+  builtAt       DateTime?      @db.Timestamptz(3)
+  createdById   String?
+  createdByName String?
+  updatedById   String?
+  updatedByName String?
+  createdAt     DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime       @updatedAt @db.Timestamptz(3)
+  posts         CampaignPost[]
+}
+
+/// One per time slot x mode x platform x language.
+model CampaignPost {
+  id           String    @id @default(uuid())
+  campaignId   String
+  campaign     Campaign  @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  /// stage + day + time, e.g. sub_update:2:18:30
+  slotKey      String
+  stageKey     String
+  dayNo        Int?
+  dueAt        DateTime  @db.Timestamptz(3)
+  /// brand | ghost
+  mode         String
+  platform     String
+  lang         String
+  /// fixed | live | milestone | custom
+  kind         String
+  templateId   String?
+  text         String
+  imageUrl     String?
+  /// generated | uploaded
+  imageSource  String?
+  /// the figures the text was filled from
+  data         Json?
+  /// results of the automatic checks
+  checks       Json?
+  /// pending | ready | needs_approval | approved | held | posted | exported | cancelled | changed
+  status       String    @default("pending")
+  edited       Boolean   @default(false)
+  postedAt     DateTime? @db.Timestamptz(3)
+  postedById   String?
+  postedByName String?
+  exportedAt   DateTime? @db.Timestamptz(3)
+  createdAt    DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime  @updatedAt @db.Timestamptz(3)
+
+  @@unique([campaignId, slotKey, mode, platform, lang])
+  @@index([dueAt])
+  @@index([status])
+}
+
+/// Maker-checker record for a post or a template version.
+model CampaignApproval {
+  id             String   @id @default(uuid())
+  /// post | template
+  targetType     String
+  targetId       String
+  preparedById   String?
+  preparedByName String?
+  approverId     String
+  approverName   String?
+  /// approved | rejected
+  decision       String
+  checklist      Json?
+  note           String?
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([targetType, targetId])
+}
+
+/// Every automatic decision and human action in the module.
+model CampaignLog {
+  id         String   @id @default(uuid())
+  campaignId String?
+  postId     String?
+  action     String
+  detail     Json?
+  actorId    String?
+  actorName  String?
+  at         DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([campaignId])
+  @@index([at])
+}
+
+/// Module-wide switches (Ghost mode on/off and similar). One row per key.
+model CampaignSetting {
+  key           String   @id
+  value         Json
+  updatedById   String?
+  updatedByName String?
+  updatedAt     DateTime @updatedAt @db.Timestamptz(3)
+}

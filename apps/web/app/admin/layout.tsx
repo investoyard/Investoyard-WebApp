@@ -46,6 +46,9 @@ const NAV: NavNode[] = [
     { href: '/admin/bidding/report', label: 'Bidding Report', perm: 'bidding.report.view' },
     { href: '/admin/bidding/summary', label: 'Bidding Summary', perm: 'bidding.summary.view' },
   ] },
+  /* IPO Campaign Module (2026-12-11): social media posts per IPO. Our own team
+     only — the API also requires scope "all". */
+  { key: 'campaigns', label: 'Campaigns', icon: 'sparkle', href: '/admin/campaigns', perm: 'campaign.view' },
   { key: 'clients', label: 'Clients', icon: 'users', href: '/admin/clients', perm: 'clients.view' },
   { key: 'partners', label: 'Partners / Branches', icon: 'sitemap', children: [
     { href: '/admin/tenants', label: 'Partners & Branches', perm: 'tenants.manage' },

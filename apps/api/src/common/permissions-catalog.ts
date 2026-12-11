@@ -43,6 +43,12 @@ export const PERMISSION_CATALOG = [
   { key: 'bidding.report.view',            label: 'Bidding Report',                                                                               group: 'Bidding & Exchange' },
   { key: 'bidding.summary.view',           label: 'Bidding Summary',                                                                              group: 'Bidding & Exchange' },
 
+  // Campaigns (IPO Campaign Module, 2026-12-11) — Investoyard's own team only
+  { key: 'campaign.view',                  label: 'Campaigns: view campaigns, calendars, posts due and exports',                                  group: 'Campaigns' },
+  { key: 'campaign.prepare',               label: 'Campaigns: switch on, choose plan, edit text and images, mark posted',                         group: 'Campaigns' },
+  { key: 'campaign.approve',               label: 'Campaigns: approve or reject posts, release held posts',                                       group: 'Campaigns' },
+  { key: 'campaign.templates',             label: 'Campaigns: edit templates and plans, approve template versions, Ghost mode',                   group: 'Campaigns' },
+
   // Clients
   { key: 'clients.view',                   label: 'View Clients (investors)',                                                                     group: 'Clients' },
   { key: 'clients.manage',                 label: 'Add / edit / delete Clients (hard-delete is superadmin-only)',                                 group: 'Clients' },

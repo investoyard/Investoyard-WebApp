@@ -2147,3 +2147,24 @@ export const exportSeriesAllocationsCsv = (f: { ipoId?: string; brokerId?: strin
   downloadCsv(`${API}/admin/series/allocations.csv?${seriesFilterQs(f)}`, `${name || 'series'}-allocations-${new Date().toISOString().slice(0, 10)}.csv`);
 export const fetchSeriesUsage = (ipoId: string) =>
   authed<{ ipo: { id: string; symbol: string; name: string }; registrarFileImported: boolean; rows: SeriesUsageRow[] }>(`${API}/admin/series/usage?ipoId=${encodeURIComponent(ipoId)}`, { method: 'GET' });
+
+/* ── IPO Campaign Module (2026-12-11) ─────────────────────────────────────── */
+
+export interface CampaignPlanRow {
+  id: string; key: string; name: string; description: string | null; rank: number;
+  settings: import('@investoyard/shared-types').CampaignSettings;
+  active: boolean; updatedByName: string | null; updatedAt: string;
+}
+export interface CampaignTemplateRow {
+  id: string; stageKey: string; version: number; name: string; status: 'draft' | 'approved' | 'retired';
+  needsNativeCheck: boolean; source: string; notes: string | null; timing: Record<string, unknown> | null;
+  createdByName: string | null; createdAt: string; approvedByName: string | null; approvedAt: string | null;
+}
+export interface CampaignTemplateDetail extends CampaignTemplateRow { content: Record<string, any> }
+
+export const fetchCampaignPlans = () => authed<CampaignPlanRow[]>(`${API}/admin/campaigns/plans`, { method: 'GET' });
+export const updateCampaignPlan = (b: { key: string; name?: string; description?: string; settings: unknown }) =>
+  postJ<CampaignPlanRow>('/admin/campaigns/plans/update', b);
+export const fetchCampaignTemplates = () => authed<{ rows: CampaignTemplateRow[]; starterCount: number }>(`${API}/admin/campaigns/templates`, { method: 'GET' });
+export const fetchCampaignTemplate = (id: string) => authed<CampaignTemplateDetail>(`${API}/admin/campaigns/templates/detail?id=${encodeURIComponent(id)}`, { method: 'GET' });
+export const importCampaignTemplates = () => postJ<{ imported: number }>('/admin/campaigns/templates/import', {});
